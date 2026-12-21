@@ -1,0 +1,4 @@
+/build*/
+/.tool-deps/
+/.cache/
+/.idea/

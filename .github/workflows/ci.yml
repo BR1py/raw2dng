@@ -1,0 +1,151 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ubuntu:
+    name: Ubuntu 24.04
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install dependencies
+        run: |
+          sudo bash install-deps.sh
+          sudo apt-get install -y --no-install-recommends git-lfs libimage-exiftool-perl cppcheck
+      - name: Build
+        run: bash build.sh --jobs 4 -- -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+      - name: Lint C++
+        run: |
+          python3 -c 'import json, sys; json.dump(
+              [entry for entry in json.load(sys.stdin) if entry["file"].endswith("/src/raw2dng.cpp")],
+              sys.stdout)' <build-raw2dng/compile_commands.json >build-raw2dng/cppcheck.json
+          cppcheck --project=build-raw2dng/cppcheck.json --enable=warning,performance --error-exitcode=1 \
+            --suppress='*:build-raw2dng/_deps/*' --suppress='*:external/*'
+      - name: Test
+        run: |
+          bash tests/fetch-fixtures.sh
+          bash tests/build-info.sh
+          bash tests/analyze.sh
+
+  debian:
+    name: Debian 12 portable build
+    runs-on: ubuntu-24.04
+    container: debian:12
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config binutils git git-lfs curl ca-certificates \
+            util-linux libjpeg-dev zlib1g-dev libtiff-dev libexpat1-dev libbrotli-dev
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build portable archive
+        run: bash build-linux.sh --jobs 4
+      - name: Test extracted archive
+        run: |
+          bash tests/fetch-fixtures.sh
+          extracted=$(mktemp -d)
+          trap 'rm -rf "$extracted"' EXIT
+          tar -xzf build-linux/raw2dng-*-linux-x86_64.tar.gz -C "$extracted" --strip-components=1
+          bash tests/linux-portable.sh "$extracted/raw2dng"
+          bash tests/build-info.sh "$extracted/raw2dng"
+          bash tests/analyze.sh "$extracted/raw2dng"
+
+  fedora:
+    name: Fedora 43
+    runs-on: ubuntu-24.04
+    container: fedora:43
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install dependencies
+        run: |
+          dnf -y --setopt=install_weak_deps=False install gcc gcc-c++ make cmake pkgconf-pkg-config diffutils git git-lfs curl ca-certificates \
+            util-linux libjpeg-turbo-devel zlib-devel libtiff-devel lcms2-devel brotli-devel \
+            expat-devel highway-devel libjxl-devel
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build and test
+        run: |
+          # The build helper expects an unprivileged user. The container job runs as root.
+          bash .github/scripts/build-native.sh
+          bash tests/fetch-fixtures.sh
+          bash tests/build-info.sh
+          bash tests/analyze.sh
+
+  windows:
+    name: Windows x64 (MSYS2 UCRT64)
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-git-lfs
+            mingw-w64-ucrt-x86_64-libjxl
+            mingw-w64-ucrt-x86_64-highway
+            mingw-w64-ucrt-x86_64-libtiff
+            mingw-w64-ucrt-x86_64-libjpeg-turbo
+            mingw-w64-ucrt-x86_64-zlib
+            mingw-w64-ucrt-x86_64-expat
+            mingw-w64-ucrt-x86_64-lcms2
+            curl
+            diffutils
+      - name: Build and test
+        run: |
+          set -euo pipefail
+          bash .github/scripts/build-native.sh
+          export PATH="$PWD/build-raw2dng/scripts/libraw:$PATH"
+          bash tests/fetch-fixtures.sh
+          bash tests/build-info.sh ./build-raw2dng/raw2dng.exe
+          bash tests/analyze.sh ./build-raw2dng/raw2dng.exe
+
+  quality:
+    name: Spelling, Bash and workflow lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install checkers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends codespell shellcheck
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26'
+          cache: false
+      - name: Check spelling
+        run: codespell
+      - name: Lint Bash
+        run: shellcheck -x -S warning ./*.sh .github/scripts/*.sh tests/{analyze,build-info,fetch-fixtures,linux-portable,windows}.sh
+      - name: Lint workflows
+        run: |
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          "$(go env GOPATH)/bin/actionlint"
