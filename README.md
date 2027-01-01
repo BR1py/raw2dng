@@ -193,38 +193,88 @@ cropping and deliberately ignore the additional metadata crop.
 Run `./build-raw2dng/raw2dng --help` for all options. Output files are written atomically and
 existing files are not replaced unless `--overwrite` is supplied.
 
-## Camera and lens profiles
+## Using Adobe camera and lens profiles
 
-The profile helpers require Python 3. Use the index builder to scan a directory
-of DCP and LCP files.
-The SQLite database stores references to the original files. Keep those files
-available to raw2dng.
+The raw2dng author assumes no responsibility for licensing or copyright
+consequences arising from your use of Adobe profiles. You are responsible
+for checking the terms that apply to your files and confirming that you may
+copy, use, embed, or redistribute them, including in DNGs you share.
+[Adobe terms and product-specific terms](https://www.adobe.com/legal/terms.html)
+
+### Prepare the profile files
+
+raw2dng can read camera profiles (`.dcp`) and lens profiles (`.lcp`) from a
+local folder. The profile helpers require Python 3.
+
+- If you already have the files from an Adobe installation, you can index those
+  files directly. If your license permits copying them, use a separate working
+  folder and copy the `CameraProfiles` and `LensProfiles` folders into it. Keep
+  their subfolders. A separate copy keeps Adobe updates from changing the files
+  your index references.
+- If you have a local Adobe DNG Converter Windows installer, put
+  `innoextract` on your `PATH` and run the extractor. It creates a new
+  `./profiles` directory and builds `./profiles/profiles.sqlite`.
+
+  ```sh
+  ./helpers/extract-adobe-profiles.sh /path/to/installer.exe ./profiles
+  ```
+
+### Build the SQLite index
+
+For profiles you copied yourself, run the index builder. Skip this step if
+the extractor already created the index.
 
 ```sh
-./helpers/build_profile_index.sh /path/to/profiles -o profiles.sqlite
-./helpers/build_profile_index.sh /path/to/more-profiles --append -o profiles.sqlite
-raw2dng --profiles profiles.sqlite photo.ARW
+./helpers/build_profile_index.sh ./profiles
 ```
 
-To extract profiles from a local Adobe DNG Converter Windows installer, put
-`innoextract` on your `PATH` and run the extractor. It also builds the index.
+The builder reads profile metadata once and stores lookup keys and file paths
+in `./profiles/profiles.sqlite`. During conversion, raw2dng queries SQLite for
+matching camera and lens records. It opens only the selected profiles, saving
+the time needed to scan the folders and parse each profile for every lookup.
+
+Paths are relative to the database by default, so you can move the database
+and its profile folders together. Use `--absolute-paths` to reference files at
+fixed locations. Add another source folder with `--append`. Rebuild the index
+after removing or replacing profile files, or when migrating from a JSON index.
 
 ```sh
-./helpers/extract-adobe-profiles.sh /path/to/installer.exe ./profiles
+./helpers/build_profile_index.sh ./more-profiles --append -o ./profiles/profiles.sqlite
 ```
 
-Paths are relative to the database by default. Use `--absolute-paths` to store
-absolute paths. Rebuild an older JSON index from the profile directories.
+### Select the index for conversion
 
-`--profiles` overrides `DNGRAW_PROFILES`. If an indexed profile type has no
-match or multiple matches, raw2dng stops with an error. Use
-`-cp` or `--camera_profile` and `-lp` or `--lens-profile` with a profile path
-to bypass automatic matching. An exact index name also works when it identifies
-a single profile.
+Pass the database with `--profiles` or set the `DNGRAW_PROFILES` environment
+variable. When both are set, `--profiles` takes precedence.
 
-raw2dng embeds the selected DCP in the DNG and records the selected LCP as
-a Camera Raw XMP reference. Adobe Camera Raw requires the referenced LCP to
-be installed.
+```sh
+raw2dng --profiles ./profiles/profiles.sqlite photo.ARW
+DNGRAW_PROFILES=./profiles/profiles.sqlite raw2dng photo.ARW
+```
+
+raw2dng embeds the selected DCP in the DNG. It records the selected LCP as a
+Camera Raw XMP reference. Adobe Camera Raw needs the referenced LCP installed
+to apply the lens correction.
+
+### Resolve profile conflicts
+
+If an indexed profile type has no match or multiple matches, raw2dng stops
+and lists any candidates it found. Different styles or revisions for the same
+camera can produce multiple matches.
+
+Use `-cp` or `--camera_profile` to select a DCP and `-lp` or
+`--lens-profile` to select an LCP. An exact name in the index works when it
+identifies one entry. Use a file path when names are duplicated or when you
+want a profile outside the index. An explicit path bypasses camera or lens
+matching for that profile type. The other type still uses automatic matching
+when an index is configured. The selected DCP must permit embedding and the
+target DNG version must be 1.4 or newer.
+
+```sh
+raw2dng --profiles ./profiles/profiles.sqlite \
+  --camera_profile "/path/to/Camera Standard.dcp" \
+  --lens-profile "/path/to/Lens Profile.lcp" photo.ARW
+```
 
 ## RAW data and metadata
 
