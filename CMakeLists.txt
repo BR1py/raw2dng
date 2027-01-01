@@ -82,7 +82,7 @@ add_custom_target(raw2dng_build_info
   WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
   BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/build-info.h"
   VERBATIM)
-add_executable(raw2dng src/raw2dng.cpp)
+add_executable(raw2dng src/raw2dng.cpp src/embedded-lens.cpp)
 add_dependencies(raw2dng raw2dng_build_info)
 target_include_directories(raw2dng PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_compile_definitions(raw2dng PRIVATE

@@ -284,6 +284,24 @@ raw2dng --profiles ./profiles/profiles.sqlite \
 Use `-cp none` to disable camera profile selection or `-lp none` to disable
 lens profile selection. Automatic matching can still select the other type.
 
+### Use lens corrections recorded by the camera
+
+Use `--embedded-lens-corrections` to read supported correction metadata from
+Sony ARW, Fujifilm RAF, and Olympus or OM System ORF files. raw2dng writes
+the corrections as DNG opcodes for compatible readers. The conversion
+preserves the raw mosaic and fits the manufacturer's correction curves to
+the radial polynomials supported by DNG. The result can differ from Adobe's
+rendering.
+
+```sh
+raw2dng --profiles none --embedded-lens-corrections photo.ARW
+```
+
+Use DNG 1.4 or newer and keep the raw mosaic uncropped. When raw2dng writes
+embedded corrections, it skips automatic LCP matching. Choose one correction
+source when specifying an explicit LCP. Use `--verbose` to see when a source
+file has no supported embedded correction data.
+
 ## RAW data and metadata
 
 LibRaw supplies the camera model, sensor data and calibration for camera

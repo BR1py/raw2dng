@@ -6,6 +6,7 @@
 #include <zlib.h>
 
 #include "build-info.h"
+#include "embedded-lens.h"
 #include "libdngio_export.h"
 #include "libdngio_libraw.h"
 #include <jpeglib.h>
@@ -85,6 +86,7 @@ struct Options {
   bool analyze = false;
   bool list_cameras = false;
   bool embed_original = false;
+  bool embedded_lens = false;
   std::optional<fs::path> profiles;
   std::string camera_profile, lens_profile;
   std::vector<fs::path> inputs;
@@ -142,6 +144,7 @@ void usage(std::ostream &out) {
     "                                      physically remove pixels first\n"
     "      --crop-extension N    restore 0..99 percent of excluded physical margins\n"
     "      --embed-original      embed the complete source file for exact recovery\n"
+    "      --embedded-lens-corrections  write supported camera RAW lens corrections as DNG opcodes\n"
     "      --profiles FILE       SQLite profile index (default: DNGRAW_PROFILES)\n"
     "                            use none to disable profile selection\n"
     "  -cp, --camera_profile PROFILE  DCP path, exact index name, or none\n"
@@ -206,6 +209,7 @@ Options parse_options(int argc, char **argv) {
     if(arg == "--analyze" || arg == "--analyse") { o.analyze = true; continue; }
     if(arg == "--list-cameras") { o.list_cameras = true; continue; }
     if(arg == "--embed-original") { o.embed_original = true; continue; }
+    if(arg == "--embedded-lens-corrections") { o.embedded_lens = true; continue; }
     if(arg == "--profiles") {
       const auto path = require_value(i, argc, argv, arg);
       if(path.empty()) fail("--profiles requires a SQLite file path");
@@ -629,14 +633,19 @@ void update_tag(std::fstream &file, uint32_t directory, uint16_t tag, uint16_t t
   if(!file) fail("cannot update generated DNG metadata");
 }
 
-void finalize_dng_tags(const fs::path &path, const Rect &crop, const std::vector<uint8_t> &opaque) {
+void finalize_dng_tags(const fs::path &path, const Rect &crop, const std::vector<uint8_t> &opaque,
+                       const std::vector<uint8_t> &lens_opcodes) {
   std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
   uint8_t entry[12];
   uint32_t raw_directory = 0;
+  std::streamoff raw_pointer = 4;
   // With previews, libdngio puts the raw image in the first SubIFD.
-  if(output_tag(file, 330, entry) >= 0) {
+  const auto subifd = output_tag(file, 330, entry);
+  if(subifd >= 0) {
     raw_directory = tiff32(entry + 8);
+    raw_pointer = subifd + 8;
     if(tiff32(entry + 4) > 1) {
+      raw_pointer = raw_directory;
       file.seekg(raw_directory);
       if(!file.read(reinterpret_cast<char *>(entry), 4)) fail("invalid generated raw SubIFD");
       raw_directory = tiff32(entry);
@@ -653,6 +662,43 @@ void finalize_dng_tags(const fs::path &path, const Rect &crop, const std::vector
   crop_tag(50720, crop.width(), crop.height());
   if(!opaque.empty())
     update_tag(file, 0, 50740, 1, opaque.size(), opaque.data(), opaque.size());
+  if(!lens_opcodes.empty()) {
+    constexpr uint16_t tag = 51022;
+    if(output_tag(file, tag, entry, raw_directory) < 0) {
+      // libdngio does not reserve opcode entries. Relocate the IFD to add one
+      // without changing pixel offsets or moving the other TIFF directories.
+      file.seekg(raw_pointer);
+      if(!file.read(reinterpret_cast<char *>(entry), 4)) fail("missing generated raw IFD pointer");
+      file.seekg(tiff32(entry));
+      if(!file.read(reinterpret_cast<char *>(entry), 2)) fail("invalid generated raw IFD");
+      const auto count = unsigned(entry[0]) | unsigned(entry[1]) << 8;
+      if(count == UINT16_MAX) fail("generated raw IFD is full");
+      std::vector<uint8_t> directory(2 + count * 12 + 4);
+      if(!file.read(reinterpret_cast<char *>(directory.data() + 2), count * 12 + 4))
+        fail("truncated generated raw IFD");
+      size_t position = 2;
+      while(position < 2 + count * 12 &&
+            (unsigned(directory[position]) | unsigned(directory[position + 1]) << 8) < tag)
+        position += 12;
+      directory.insert(directory.begin() + position, 12, 0);
+      directory[position] = uint8_t(tag);
+      directory[position + 1] = uint8_t(tag >> 8);
+      directory[0] = uint8_t(count + 1);
+      directory[1] = uint8_t((count + 1) >> 8);
+      file.seekp(0, std::ios::end);
+      const auto end = file.tellp();
+      if(end < 0 || uint64_t(end) + 1 + directory.size() + lens_opcodes.size() > UINT32_MAX)
+        fail("DNG metadata exceeds the classic TIFF size limit");
+      raw_directory = uint32_t(end) + (uint32_t(end) & 1);
+      if(uint32_t(end) != raw_directory) file.put(0);
+      file.write(reinterpret_cast<const char *>(directory.data()), directory.size());
+      set_tiff32(entry, raw_directory);
+      file.seekp(raw_pointer);
+      file.write(reinterpret_cast<const char *>(entry), 4);
+      if(!file) fail("cannot relocate generated raw IFD");
+    }
+    update_tag(file, raw_directory, tag, 7, lens_opcodes.size(), lens_opcodes.data(), lens_opcodes.size());
+  }
   file.close();
   if(!file) fail("cannot close generated DNG metadata");
 }
@@ -858,7 +904,7 @@ void set_lens_profile(Exiv2::XmpData &xmp, const SelectedProfile &profile) {
 
 void write_metadata(const fs::path &input, const fs::path &output, const Rect &crop,
                     const Options &options, const std::string &settings, const SelectedProfile &camera,
-                    const SelectedProfile &lens) {
+                    const SelectedProfile &lens, const std::vector<uint8_t> &lens_opcodes) {
   const std::string uuid = make_uuid();
   const std::string instance = "xmp.iid:" + uuid;
   const auto now = std::time(nullptr);
@@ -893,6 +939,17 @@ void write_metadata(const fs::path &input, const fs::path &output, const Rect &c
   auto xmp = source->xmpData();
   if(!camera.path.empty()) set_camera_profile(exif, xmp, camera, options.dng_version);
   if(!lens.path.empty()) set_lens_profile(xmp, lens);
+  if(!lens_opcodes.empty()) {
+    for(const char *field : {"Exif.Image.DNGVersion", "Exif.Image.DNGBackwardVersion"}) {
+      auto &version = exif[field];
+      if(version.count() == 4 && version.toUint32(0) == 1 && version.toUint32(1) < 3) {
+        const uint8_t bytes[] = {1, 3, 0, 0};
+        const Exiv2::DataValue value(bytes, sizeof(bytes), Exiv2::invalidByteOrder, Exiv2::unsignedByte);
+        version.setValue(&value);
+      }
+    }
+    xmp["Xmp.crs.LensProfileEnable"] = "0";
+  }
   xmp["Xmp.dc.format"] = "image/dng";
   xmp["Xmp.xmp.CreatorTool"] = software_agent;
   const auto document = xmp_value(xmp, "Xmp.xmpMM.DocumentID");
@@ -928,7 +985,7 @@ void write_metadata(const fs::path &input, const fs::path &output, const Rect &c
   destination->writeMetadata();
   // Exiv2 can rewrite known TIFF fields but clears opaque private blocks.
   // Set the raw SubIFD crop and restore that opaque payload after its rewrite.
-  finalize_dng_tags(output, crop, private_data);
+  finalize_dng_tags(output, crop, private_data, lens_opcodes);
 }
 
 dngio_dng_compression export_compression(const Options &o) {
@@ -1190,12 +1247,25 @@ Preview make_preview(const Pixels &p, int edge, int quality) {
 }
 
 Rect transcode(const fs::path &input, const fs::path &output, const Options &o, std::string &settings,
-               const std::optional<ProfileIndex> &profiles, SelectedProfile &camera, SelectedProfile &lens) {
+               const std::optional<ProfileIndex> &profiles, SelectedProfile &camera, SelectedProfile &lens,
+               std::vector<uint8_t> &lens_opcodes) {
   LibRaw raw;
   check_raw(raw.open_file(input.c_str()), "opening input");
   auto source = read_metadata(input);
   const auto &exif = source->exifData();
   const auto &d = raw.imgdata;
+  const bool dng = d.idata.dng_version != 0;
+  if(o.embedded_lens && !dng) {
+    lens_opcodes = embedded_lens_opcodes(exif);
+    if(!lens_opcodes.empty()) {
+      if(o.dng_version < dngVersion_1_4_0_0 || o.physical_crop)
+        fail("embedded lens corrections require DNG 1.4 or newer and uncropped raw pixels");
+      if(!o.profiles_disabled() && !o.lens_profile.empty() && o.lens_profile != "none")
+        fail("choose either embedded lens corrections or an explicit lens profile");
+    } else if(o.verbose) {
+      std::cerr << std::quoted(input.u8string()) << ": no supported embedded lens corrections\n";
+    }
+  }
   const auto camera_name = [&](uint16_t tag, const char *fallback) {
     const auto value = find_tag(exif, "Image", tag);
     return value != exif.end() && value->count() ? value->toString() : std::string(fallback);
@@ -1218,7 +1288,7 @@ Rect transcode(const fs::path &input, const fs::path &output, const Options &o, 
       const auto tag = Exiv2::lensName(exif);
       if(tag != exif.end()) lens_name = tag->print(&exif);
     }
-    lens = select_profile(profiles, true, o.lens_profile,
+    lens = select_profile(profiles, true, lens_opcodes.empty() ? o.lens_profile : "none",
         lens_name.empty() ? model + " (unknown lens)" : model + " / " + lens_name,
         "SELECT p.path, p.name FROM profiles p JOIN "
         "(SELECT DISTINCT profile FROM lens_matches WHERE raw=1 AND lens=? "
@@ -1226,7 +1296,6 @@ Rect transcode(const fs::path &input, const fs::path &output, const Options &o, 
         "WHERE p.kind='lens' ORDER BY p.id",
         {lens_name, make, d.idata.normalized_make, camera_model, d.idata.normalized_model});
   }
-  const bool dng = raw.imgdata.idata.dng_version != 0;
   const auto group = dng ? raw_group(exif) : "Image";
   const auto has_opcode = [&](uint16_t tag) {
     const auto found = find_tag(exif, group, tag);
@@ -1245,6 +1314,8 @@ Rect transcode(const fs::path &input, const fs::path &output, const Options &o, 
     fail("unsupported DNG layout or corrections");
   check_raw(raw.unpack(), "decoding raw data");
   auto pixels = read_pixels(raw, plan);
+  if(!lens_opcodes.empty() && pixels.channels != 1)
+    fail("embedded lens corrections require a camera RAW mosaic");
   if(is_lossy_mosaic(o.compression) && pixels.repeat != 2)
     fail("lossy mosaic compression requires a 2x2 Bayer mosaic");
 
@@ -1342,8 +1413,9 @@ void convert_one(const fs::path &input, const fs::path &output, const Options &o
     const fs::path partial = fs::path(directory) / "output.dng";
     std::string settings;
     SelectedProfile camera, lens;
-    const Rect crop = transcode(input, partial, o, settings, profiles, camera, lens);
-    write_metadata(input, partial, crop, o, settings, camera, lens);
+    std::vector<uint8_t> lens_opcodes;
+    const Rect crop = transcode(input, partial, o, settings, profiles, camera, lens, lens_opcodes);
+    write_metadata(input, partial, crop, o, settings, camera, lens, lens_opcodes);
     if(fs::exists(output) && !o.overwrite) fail("output exists (use --overwrite): " + output.u8string());
     fs::rename(partial, output);
   } catch(...) {
