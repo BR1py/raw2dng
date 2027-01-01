@@ -156,7 +156,7 @@ std::optional<Curve> fit(const Samples &samples, size_t first, size_t terms) {
 
 } // namespace
 
-std::vector<uint8_t> embedded_lens_opcodes(const Exiv2::ExifData &exif) {
+EmbeddedLens read_embedded_lens(const Exiv2::ExifData &exif) {
   const auto make = exif.findKey(Exiv2::ExifKey("Exif.Image.Make"));
   if(make == exif.end()) return {};
   auto name = make->toString();
@@ -209,5 +209,5 @@ std::vector<uint8_t> embedded_lens_opcodes(const Exiv2::ExifData &exif) {
     real(0.5);
     real(0.5);
   }
-  return bytes;
+  return {std::move(bytes), has_warp, gain.has_value()};
 }

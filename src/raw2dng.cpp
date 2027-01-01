@@ -144,11 +144,11 @@ void usage(std::ostream &out) {
     "                                      physically remove pixels first\n"
     "      --crop-extension N    restore 0..99 percent of excluded physical margins\n"
     "      --embed-original      embed the complete source file for exact recovery\n"
-    "      --embedded-lens-corrections  write supported camera RAW lens corrections as DNG opcodes\n"
+    "      --embedded-lens-corrections  require compatible output for camera RAW lens corrections\n"
     "      --profiles FILE       SQLite profile index (default: DNGRAW_PROFILES)\n"
     "                            use none to disable profile selection\n"
     "  -cp, --camera_profile PROFILE  DCP path, exact index name, or none\n"
-    "  -lp, --lens-profile PROFILE    LCP path, exact index name, or none\n"
+    "  -lp, --lens-profile PROFILE    LCP override, exact index name, or none to disable lens correction\n"
     "                                 writes a Camera Raw reference to an installed profile\n"
     "  -r, --recursive           recursively scan directory inputs\n"
     "  -f, --overwrite           replace existing outputs\n"
@@ -902,9 +902,9 @@ void set_lens_profile(Exiv2::XmpData &xmp, const SelectedProfile &profile) {
   xmp["Xmp.crs.HasSettings"] = "True";
 }
 
-void write_metadata(const fs::path &input, const fs::path &output, const Rect &crop,
-                    const Options &options, const std::string &settings, const SelectedProfile &camera,
-                    const SelectedProfile &lens, const std::vector<uint8_t> &lens_opcodes) {
+std::string write_metadata(const fs::path &input, const fs::path &output, const Rect &crop,
+                           const Options &options, const std::string &settings, const SelectedProfile &camera,
+                           const SelectedProfile &lens, const EmbeddedLens &embedded) {
   const std::string uuid = make_uuid();
   const std::string instance = "xmp.iid:" + uuid;
   const auto now = std::time(nullptr);
@@ -939,7 +939,7 @@ void write_metadata(const fs::path &input, const fs::path &output, const Rect &c
   auto xmp = source->xmpData();
   if(!camera.path.empty()) set_camera_profile(exif, xmp, camera, options.dng_version);
   if(!lens.path.empty()) set_lens_profile(xmp, lens);
-  if(!lens_opcodes.empty()) {
+  if(!embedded.opcodes.empty()) {
     for(const char *field : {"Exif.Image.DNGVersion", "Exif.Image.DNGBackwardVersion"}) {
       auto &version = exif[field];
       if(version.count() == 4 && version.toUint32(0) == 1 && version.toUint32(1) < 3) {
@@ -950,6 +950,7 @@ void write_metadata(const fs::path &input, const fs::path &output, const Rect &c
     }
     xmp["Xmp.crs.LensProfileEnable"] = "0";
   }
+  if(options.lens_profile == "none") xmp["Xmp.crs.LensProfileEnable"] = "0";
   xmp["Xmp.dc.format"] = "image/dng";
   xmp["Xmp.xmp.CreatorTool"] = software_agent;
   const auto document = xmp_value(xmp, "Xmp.xmpMM.DocumentID");
@@ -985,7 +986,36 @@ void write_metadata(const fs::path &input, const fs::path &output, const Rect &c
   destination->writeMetadata();
   // Exiv2 can rewrite known TIFF fields but clears opaque private blocks.
   // Set the raw SubIFD crop and restore that opaque payload after its rewrite.
-  finalize_dng_tags(output, crop, private_data, lens_opcodes);
+  finalize_dng_tags(output, crop, private_data, embedded.opcodes);
+
+  std::string camera_name;
+  const auto profile_name = find_tag(exif, "Image", 50936);
+  if(profile_name != exif.end() && profile_name->size()) {
+    std::string bytes(profile_name->size(), '\0');
+    profile_name->copy(reinterpret_cast<Exiv2::byte *>(bytes.data()), Exiv2::invalidByteOrder);
+    camera_name = bytes.c_str();
+  }
+  if(camera_name.empty() && !camera.path.empty()) camera_name = camera.path.filename().u8string();
+  std::ostringstream report;
+  report << "  Camera: ";
+  if(camera_name.empty()) report << "default calibration";
+  else report << "embedded profile " << std::quoted(camera_name);
+  report << "\n  Lens: ";
+  if(!embedded.opcodes.empty()) {
+    report << "embedded camera corrections (";
+    if(embedded.warp) report << "warp";
+    if(embedded.warp && embedded.vignetting) report << ", ";
+    if(embedded.vignetting) report << "vignetting";
+    report << ')';
+  } else {
+    auto lcp = xmp_value(xmp, "Xmp.crs.LensProfileName");
+    if(lcp.empty()) lcp = xmp_value(xmp, "Xmp.crs.LensProfileFilename");
+    if(!lcp.empty() && xmp_value(xmp, "Xmp.crs.LensProfileEnable") != "0")
+      report << "Camera Raw LCP reference " << std::quoted(lcp);
+    else
+      report << "no correction embedded";
+  }
+  return report.str();
 }
 
 dngio_dng_compression export_compression(const Options &o) {
@@ -1248,21 +1278,26 @@ Preview make_preview(const Pixels &p, int edge, int quality) {
 
 Rect transcode(const fs::path &input, const fs::path &output, const Options &o, std::string &settings,
                const std::optional<ProfileIndex> &profiles, SelectedProfile &camera, SelectedProfile &lens,
-               std::vector<uint8_t> &lens_opcodes) {
+               EmbeddedLens &embedded) {
   LibRaw raw;
   check_raw(raw.open_file(input.c_str()), "opening input");
   auto source = read_metadata(input);
   const auto &exif = source->exifData();
   const auto &d = raw.imgdata;
   const bool dng = d.idata.dng_version != 0;
-  if(o.embedded_lens && !dng) {
-    lens_opcodes = embedded_lens_opcodes(exif);
-    if(!lens_opcodes.empty()) {
-      if(o.dng_version < dngVersion_1_4_0_0 || o.physical_crop)
-        fail("embedded lens corrections require DNG 1.4 or newer and uncropped raw pixels");
-      if(!o.profiles_disabled() && !o.lens_profile.empty() && o.lens_profile != "none")
-        fail("choose either embedded lens corrections or an explicit lens profile");
-    } else if(o.verbose) {
+  const auto group = dng ? raw_group(exif) : "Image";
+  const auto has_opcode = [&](uint16_t tag) {
+    const auto found = find_tag(exif, group, tag);
+    return found != exif.end() && found->size() > 4;
+  };
+  const bool source_stage3 = dng && has_opcode(51022);
+  if(!dng && (o.lens_profile.empty() || (o.profiles_disabled() && o.lens_profile != "none"))) {
+    const bool compatible = o.dng_version >= dngVersion_1_4_0_0 && !o.physical_crop &&
+                            d.idata.colors == 3 && (d.idata.filters == 9 || d.idata.filters >= 1000);
+    if(compatible || o.embedded_lens) embedded = read_embedded_lens(exif);
+    if(!embedded.opcodes.empty() && !compatible)
+      fail("embedded lens corrections require DNG 1.4 or newer and an uncropped camera RAW mosaic");
+    if(embedded.opcodes.empty() && compatible && o.verbose) {
       std::cerr << std::quoted(input.u8string()) << ": no supported embedded lens corrections\n";
     }
   }
@@ -1288,7 +1323,8 @@ Rect transcode(const fs::path &input, const fs::path &output, const Options &o, 
       const auto tag = Exiv2::lensName(exif);
       if(tag != exif.end()) lens_name = tag->print(&exif);
     }
-    lens = select_profile(profiles, true, lens_opcodes.empty() ? o.lens_profile : "none",
+    const bool skip_lcp = o.lens_profile.empty() && (!embedded.opcodes.empty() || source_stage3);
+    lens = select_profile(profiles, true, skip_lcp ? "none" : o.lens_profile,
         lens_name.empty() ? model + " (unknown lens)" : model + " / " + lens_name,
         "SELECT p.path, p.name FROM profiles p JOIN "
         "(SELECT DISTINCT profile FROM lens_matches WHERE raw=1 AND lens=? "
@@ -1296,17 +1332,12 @@ Rect transcode(const fs::path &input, const fs::path &output, const Options &o, 
         "WHERE p.kind='lens' ORDER BY p.id",
         {lens_name, make, d.idata.normalized_make, camera_model, d.idata.normalized_model});
   }
-  const auto group = dng ? raw_group(exif) : "Image";
-  const auto has_opcode = [&](uint16_t tag) {
-    const auto found = find_tag(exif, group, tag);
-    return found != exif.end() && found->size() > 4;
-  };
-  const bool opcodes = dng && (has_opcode(51008) || has_opcode(51009) || has_opcode(51022));
+  const bool opcodes = dng && (has_opcode(51008) || has_opcode(51009) || source_stage3);
   if(o.physical_crop && opcodes)
     fail("physical crop is not supported for DNG input containing opcode lists; use a metadata crop instead");
 
   dngio_opcode_plan *plan = nullptr;
-  if(opcodes && raw.imgdata.idata.filters && has_opcode(51022))
+  if(source_stage3 && raw.imgdata.idata.filters)
     if(dngio_libraw_prepare_mosaic_stage3(&raw.imgdata, &plan) != DNGIO_OK)
       fail("unsupported DNG Stage 3 corrections");
   std::unique_ptr<dngio_opcode_plan, decltype(&dngio_free_opcodes)> stage3(plan, dngio_free_opcodes);
@@ -1314,7 +1345,7 @@ Rect transcode(const fs::path &input, const fs::path &output, const Options &o, 
     fail("unsupported DNG layout or corrections");
   check_raw(raw.unpack(), "decoding raw data");
   auto pixels = read_pixels(raw, plan);
-  if(!lens_opcodes.empty() && pixels.channels != 1)
+  if(!embedded.opcodes.empty() && pixels.channels != 1)
     fail("embedded lens corrections require a camera RAW mosaic");
   if(is_lossy_mosaic(o.compression) && pixels.repeat != 2)
     fail("lossy mosaic compression requires a 2x2 Bayer mosaic");
@@ -1395,8 +1426,8 @@ Rect transcode(const fs::path &input, const fs::path &output, const Options &o, 
           pixels.visible.bottom - pixels.active.top, pixels.visible.right - pixels.active.left};
 }
 
-void convert_one(const fs::path &input, const fs::path &output, const Options &o,
-                 const std::optional<ProfileIndex> &profiles) {
+std::string convert_one(const fs::path &input, const fs::path &output, const Options &o,
+                        const std::optional<ProfileIndex> &profiles) {
   if(fs::exists(output) && !o.overwrite) fail("output exists (use --overwrite): " + output.u8string());
   const fs::path parent = fs::absolute(output).parent_path();
   fs::create_directories(parent);
@@ -1409,13 +1440,14 @@ void convert_one(const fs::path &input, const fs::path &output, const Options &o
     fail("cannot create temporary output directory: " + std::string(std::strerror(errno)));
 #endif
   std::error_code ignored;
+  std::string report;
   try {
     const fs::path partial = fs::path(directory) / "output.dng";
     std::string settings;
     SelectedProfile camera, lens;
-    std::vector<uint8_t> lens_opcodes;
-    const Rect crop = transcode(input, partial, o, settings, profiles, camera, lens, lens_opcodes);
-    write_metadata(input, partial, crop, o, settings, camera, lens, lens_opcodes);
+    EmbeddedLens embedded;
+    const Rect crop = transcode(input, partial, o, settings, profiles, camera, lens, embedded);
+    report = write_metadata(input, partial, crop, o, settings, camera, lens, embedded);
     if(fs::exists(output) && !o.overwrite) fail("output exists (use --overwrite): " + output.u8string());
     fs::rename(partial, output);
   } catch(...) {
@@ -1423,6 +1455,7 @@ void convert_one(const fs::path &input, const fs::path &output, const Options &o
     throw;
   }
   fs::remove_all(directory, ignored);
+  return report;
 }
 
 std::vector<fs::path> collect_inputs(const Options &o) {
@@ -1474,8 +1507,9 @@ int main(int argc, char **argv) {
         output += ".dng";
         if(fs::exists(output) && fs::equivalent(input, output))
           fail("input and output are the same file; use -o");
-        convert_one(input, output, options, profiles);
-        std::cout << std::quoted(input.u8string()) << " -> " << std::quoted(output.u8string()) << '\n';
+        const auto report = convert_one(input, output, options, profiles);
+        std::cout << std::quoted(input.u8string()) << " -> " << std::quoted(output.u8string()) << '\n'
+                  << report << '\n';
       } catch(const ProfileError &e) {
         std::cerr << "raw2dng: " << std::quoted(input.u8string()) << ": " << e.what() << '\n';
         return 1;

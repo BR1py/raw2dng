@@ -6,4 +6,10 @@
 
 namespace Exiv2 { class ExifData; }
 
-std::vector<uint8_t> embedded_lens_opcodes(const Exiv2::ExifData &exif);
+struct EmbeddedLens {
+  std::vector<uint8_t> opcodes;
+  bool warp = false;
+  bool vignetting = false;
+};
+
+EmbeddedLens read_embedded_lens(const Exiv2::ExifData &exif);

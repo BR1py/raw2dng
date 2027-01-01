@@ -55,8 +55,10 @@ check_raw_conversion raw-pixls-us/09.canon.sraw1.cr2 'Linear Raw' 'EOS 5D Mark I
 # ExifTool provides an independent check when it is installed.
 if command -v exiftool >/dev/null; then
   mkdir "$tmp/embedded-lens"
-  "$bin" --profiles none --embedded-lens-corrections --dng-version 1.4 --compression uncompressed \
-    --preview-size 0 -o "$tmp/embedded-lens" "$fixtures/raw-pixls-us/_DSF3051.RAF"
+  report=$("$bin" --profiles none --dng-version 1.4 --compression uncompressed \
+    --preview-size 0 -o "$tmp/embedded-lens" "$fixtures/raw-pixls-us/_DSF3051.RAF")
+  grep -Fq 'Camera: default calibration' <<<"$report"
+  grep -Fq 'Lens: embedded camera corrections (warp, vignetting)' <<<"$report"
   [[ $(exiftool -q -q -s3 -IFD0:OpcodeList3 "$tmp/embedded-lens/_DSF3051.dng") == 'FixVignetteRadial, WarpRectilinear' ]]
   [[ $(exiftool -q -q -s3 -DNGBackwardVersion "$tmp/embedded-lens/_DSF3051.dng") == 1.3.0.0 ]]
 

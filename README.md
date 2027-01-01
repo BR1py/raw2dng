@@ -246,8 +246,8 @@ after removing or replacing profile files, or when migrating from a JSON index.
 
 Pass the database with `--profiles` or set the `DNGRAW_PROFILES` environment
 variable. When both are set, `--profiles` takes precedence. Use
-`--profiles none` to skip profile selection entirely, including any explicit
-camera or lens profile arguments.
+`--profiles none` to skip external profiles, including any explicit camera
+or lens profile arguments. Camera-recorded lens corrections can still be used.
 
 ```sh
 raw2dng --profiles ./profiles/profiles.sqlite photo.ARW
@@ -281,26 +281,31 @@ raw2dng --profiles ./profiles/profiles.sqlite \
   --lens-profile "/path/to/Lens Profile.lcp" photo.ARW
 ```
 
-Use `-cp none` to disable camera profile selection or `-lp none` to disable
-lens profile selection. Automatic matching can still select the other type.
+Use `-cp none` to disable camera profile selection or `-lp none` to skip
+both camera-recorded lens corrections and LCP selection for camera RAW inputs.
 
 ### Use lens corrections recorded by the camera
 
-Use `--embedded-lens-corrections` to read supported correction metadata from
-Sony ARW, Fujifilm RAF, and Olympus or OM System ORF files. raw2dng writes
-the corrections as DNG opcodes for compatible readers. The conversion
-preserves the raw mosaic and fits the manufacturer's correction curves to
-the radial polynomials supported by DNG. The result can differ from Adobe's
-rendering.
+raw2dng prefers supported lens corrections recorded in Sony ARW, Fujifilm RAF,
+and Olympus or OM System ORF files. With DNG 1.4 or newer and an uncropped
+raw mosaic, it writes those corrections as DNG opcodes. Otherwise it can
+look for an LCP in the index. It also skips automatic LCP matching when an
+input DNG already contains Stage 3 correction instructions.
+
+Use an explicit `-lp` path or name to select an LCP instead. Use
+`--embedded-lens-corrections` to report an error if supported camera
+correction data is available but the requested output cannot carry it.
+
+The conversion preserves the raw mosaic and fits the manufacturer's
+correction curves to the radial polynomials supported by DNG. The result
+can differ from Adobe's rendering.
 
 ```sh
-raw2dng --profiles none --embedded-lens-corrections photo.ARW
+raw2dng --profiles ./profiles/profiles.sqlite photo.ARW
 ```
 
-Use DNG 1.4 or newer and keep the raw mosaic uncropped. When raw2dng writes
-embedded corrections, it skips automatic LCP matching. Choose one correction
-source when specifying an explicit LCP. Use `--verbose` to see when a source
-file has no supported embedded correction data.
+After each conversion, raw2dng reports the camera calibration and whether
+it embedded lens opcodes or wrote a Camera Raw LCP reference.
 
 ## RAW data and metadata
 
