@@ -175,6 +175,22 @@ of these forms.
 | Rectangle `X1,Y1,X2,Y2` in pixels | `--crop-rect-px` | `--physical-crop-rect-px` |
 | Rectangle `X1,Y1,X2,Y2` in percent | `--crop-rect-pct` | `--physical-crop-rect-pct` |
 
+| Crop recorded by the camera | — | `--physical-crop-meta` |
+
+`--physical-crop-meta` crops the output DNG using the framing recorded in the
+input RAW file's metadata. This can be an aspect ratio, such as 16:9 on a 3:2
+sensor, or a digital crop, such as on a Leica Q-series camera that stores the
+full sensor image.
+
+By default, raw2dng applies supported built-in lens corrections before
+cropping and removes the correction instructions from the output DNG. A
+physical crop permanently discards pixels outside the stored crop. You can
+combine this option with a metadata-only crop or `--crop-extension`.
+
+```sh
+raw2dng --physical-crop-meta -o converted photo.DNG
+```
+
 Write percentages without a `%` sign. Margins must be non-negative.
 Rectangle coordinates may be negative to count
 from the right or bottom edge. Zero for `X2` or `Y2` means the full width or
@@ -184,11 +200,21 @@ clamped.
 Physical Bayer and X-Trans crops are expanded outward to the 2x2 or 6x6 CFA
 grid while the requested area remains the visible metadata crop. With a
 physical crop, add `--crop-extension N` to restore 0 to 99 percent of each
-excluded active-sensor margin before alignment (default 0). A DNG
-that contains opcode lists cannot be physically cropped safely because those
-operations use coordinates in the original raw image. Use metadata crop for
-such an input. Embedded previews always show the full image after physical
-cropping and deliberately ignore the additional metadata crop.
+excluded active-sensor margin before alignment (default 0).
+
+Physical crops apply supported built-in lens corrections before cutting pixels.
+This produces LinearRaw output when the corrections require demosaicing, as
+with the Leica Q3's distortion correction. Add `--skip-lens-corrections` (or
+`-lp none`) to crop without applying the lens corrections and keep the original
+mosaic when possible. Sensor corrections such as bad-pixel repair still apply.
+The output clears lens correction instructions in either mode.
+
+Camera Raw lens profile references require an external renderer. If a
+physical crop encounters an active reference, use `--skip-lens-corrections`
+to discard it and proceed. Metadata-based physical crops also clear Leica
+perspective coordinates for the original frame. Use `--embed-original` to
+make the original frame recoverable. Embedded previews show the full image
+after physical cropping and omit the additional metadata-only crop.
 
 Run `./build-raw2dng/raw2dng --help` for all options. Output files are written atomically and
 existing files are not replaced unless `--overwrite` is supplied.
