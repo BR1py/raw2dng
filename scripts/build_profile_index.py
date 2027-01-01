@@ -65,7 +65,7 @@ def lens_profile(path):
     }
 
 
-def write_index(profiles, output, absolute_paths=False):
+def write_index(profiles, output, absolute_paths=False, append=False):
     profiles = profiles.absolute()
     if not profiles.is_dir():
         raise ValueError(f"profile directory does not exist: {profiles}")
@@ -88,8 +88,45 @@ def write_index(profiles, output, absolute_paths=False):
     if not cameras and not lenses:
         raise ValueError(f"no DCP or LCP files found in {profiles}")
 
-    # A version-like suffix is meaningful when a profile with the base name exists.
-    for entries, identity in ((cameras, "camera"), (lenses, "matches")):
+    lock = output.with_name(output.name + ".lock")
+    try:
+        lock.mkdir()
+    except FileExistsError as error:
+        raise ValueError(f"profile index is locked: {lock}") from error
+    try:
+        save_index(output, cameras, lenses, append)
+    finally:
+        lock.rmdir()
+
+
+def save_index(output, cameras, lenses, append):
+    index = {"schema": 1, "cameras": [], "lenses": []}
+    if append:
+        with output.open(encoding="utf-8") as file:
+            index = json.load(file)
+        if not isinstance(index, dict) or type(index.get("schema")) is not int or index["schema"] != 1:
+            raise ValueError(f"unsupported profile index schema: {output}")
+
+    for kind, additions, identity, identity_type in (
+        ("cameras", cameras, "camera", str), ("lenses", lenses, "matches", list)
+    ):
+        entries = index.get(kind)
+        if not isinstance(entries, list) or any(
+            not isinstance(entry, dict)
+            or not isinstance(entry.get("path"), str)
+            or not entry["path"]
+            or not isinstance(entry.get("name"), str)
+            or not isinstance(entry.get(identity), identity_type)
+            for entry in entries
+        ):
+            raise ValueError(f"invalid {kind} entries in profile index: {output}")
+
+        def path_key(entry):
+            return os.path.normcase(os.path.normpath(output.parent / entry["path"]))
+
+        known_paths = {path_key(entry) for entry in entries}
+        entries.extend(entry for entry in additions if path_key(entry) not in known_paths)
+        # A version-like suffix is meaningful when a profile with the base name exists.
         names = {(json.dumps(entry[identity]), entry["name"]) for entry in entries}
         for entry in entries:
             version = re.fullmatch(r"(.+) [vV]([1-9][0-9]*)", entry["name"])
@@ -101,8 +138,7 @@ def write_index(profiles, output, absolute_paths=False):
     temporary = Path(file.name)
     try:
         with file:
-            json.dump({"schema": 1, "cameras": cameras, "lenses": lenses},
-                      file, ensure_ascii=False, indent=2)
+            json.dump(index, file, ensure_ascii=False, indent=2)
             file.write("\n")
         temporary.replace(output)
     finally:
@@ -113,6 +149,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, help="directory containing the profiles")
     parser.add_argument("-o", "--output", type=Path, help="JSON file (default: DIRECTORY/profiles.json)")
+    parser.add_argument("--append", action="store_true", help="add profiles to an existing JSON file")
     paths = parser.add_mutually_exclusive_group()
     paths.add_argument("--absolute-paths", action="store_true", help="store absolute profile paths")
     paths.add_argument("--relative-paths", action="store_false", dest="absolute_paths",
@@ -121,7 +158,7 @@ def main():
     args = parser.parse_args()
     output = args.output or args.directory / "profiles.json"
     try:
-        write_index(args.directory, output, args.absolute_paths)
+        write_index(args.directory, output, args.absolute_paths, args.append)
     except (OSError, ValueError) as error:
         parser.exit(1, f"{error}\n")
     print(f"Profile index: {output}")

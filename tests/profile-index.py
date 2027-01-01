@@ -57,3 +57,34 @@ with TemporaryDirectory() as directory:
             path = Path(record["path"])
             assert path.is_absolute() == (mode == "--absolute-paths")
             assert (index.parent / path).is_file()
+
+    extras = root / "extra profiles"
+    extras.mkdir()
+    write_dcp(extras / "another.dcp", "Camera Standard")
+    (extras / "another.lcp").write_bytes((profiles / "lens.LCP").read_bytes())
+    append = [sys.executable, builder, extras, "-o", index, "--append"]
+    subprocess.run(append, check=True)
+    merged = json.loads(index.read_text(encoding="utf-8"))
+    assert merged["cameras"][:-1] == data["cameras"]
+    assert merged["lenses"][:-1] == data["lenses"]
+    assert merged["cameras"][-1]["path"] == "extra profiles/another.dcp"
+    assert merged["lenses"][-1]["path"] == "extra profiles/another.lcp"
+
+    subprocess.run([*append, "--absolute-paths"], check=True)
+    assert json.loads(index.read_text(encoding="utf-8")) == merged
+
+    lock = index.with_name(index.name + ".lock")
+    lock.mkdir()
+    result = subprocess.run(append, capture_output=True, text=True)
+    assert result.returncode == 1 and "profile index is locked" in result.stderr
+    assert json.loads(index.read_text(encoding="utf-8")) == merged
+    lock.rmdir()
+
+    index.write_text('{"schema": 2}', encoding="utf-8")
+    result = subprocess.run(append, capture_output=True, text=True)
+    assert result.returncode == 1 and "unsupported profile index schema" in result.stderr
+    assert index.read_text(encoding="utf-8") == '{"schema": 2}'
+
+    index.unlink()
+    result = subprocess.run(append, capture_output=True, text=True)
+    assert result.returncode == 1 and not index.exists()
