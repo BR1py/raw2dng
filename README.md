@@ -286,18 +286,29 @@ both camera-recorded lens corrections and LCP selection for camera RAW inputs.
 
 ### Use lens corrections recorded by the camera
 
-raw2dng uses supported lens corrections from **Sony ARW**, **Fujifilm RAF**,
-and **Olympus or OM System ORF** files by default. With DNG 1.4 or newer and
-an uncropped raw mosaic, it writes those corrections as DNG opcodes.
-Otherwise it can look for an LCP in the index. It also skips automatic LCP
-matching when an input DNG already contains Stage 3 correction instructions.
+raw2dng uses lens corrections recorded in supported RAW files by default.
+With DNG 1.4 or newer and an uncropped raw mosaic, it writes those corrections
+as DNG opcodes. The supported formats are:
+
+- **Sony ARW**, **Fujifilm RAF** and **Olympus or OM System ORF** with supported correction tags.
+- **Panasonic RW2** with distortion or lateral chromatic aberration data.
+- **Nikon NEF** with supported lens correction records and Auto Distortion Control enabled.
+- **Canon EOS R5 Mark II and EOS R6 Mark III CR3** with timed lens correction data.
+
+If the file yields no supported correction, raw2dng can look for an LCP in
+the index. An input DNG with Stage 3 corrections also takes precedence over
+automatic LCP matching.
 
 When converting a camera RAW file, use `-lp` with an LCP path or exact index
 name to override the camera-recorded correction.
 
 The conversion preserves the raw mosaic and fits the manufacturer's
-correction curves to the radial polynomials supported by DNG. The result
-can differ from Adobe's rendering.
+correction curves to the radial polynomials supported by DNG. These opcodes
+apply by default in readers that support them. This includes supported Canon
+timed lens data and Nikon optional corrections when Auto Distortion Control
+is enabled. Adobe can store their distortion and vignetting as Camera
+Settings profiles that the reader applies when profile corrections are
+enabled. See [sample comparisons](lens-correction-samples.md).
 
 ```sh
 raw2dng --profiles ./profiles/profiles.sqlite photo.ARW

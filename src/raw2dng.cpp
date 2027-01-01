@@ -1291,7 +1291,19 @@ Rect transcode(const fs::path &input, const fs::path &output, const Options &o, 
   if(!dng && (o.lens_profile.empty() || (o.profiles_disabled() && o.lens_profile != "none"))) {
     const bool compatible = o.dng_version >= dngVersion_1_4_0_0 && !o.physical_crop &&
                             d.idata.colors == 3 && (d.idata.filters == 9 || d.idata.filters >= 1000);
-    if(compatible) embedded = read_embedded_lens(exif);
+    if(compatible) {
+      const auto &s = d.sizes;
+      const auto &crop = s.raw_inset_crops[0];
+      LensGeometry geometry{double(s.width), double(s.height), 0, 0, double(s.width), double(s.height)};
+      if(crop.cwidth && crop.cheight && crop.cleft >= s.left_margin && crop.ctop >= s.top_margin &&
+         crop.cleft + crop.cwidth <= s.left_margin + s.width && crop.ctop + crop.cheight <= s.top_margin + s.height) {
+        geometry.crop_x = crop.cleft - s.left_margin;
+        geometry.crop_y = crop.ctop - s.top_margin;
+        geometry.crop_width = crop.cwidth;
+        geometry.crop_height = crop.cheight;
+      }
+      embedded = read_embedded_lens(input, exif, source->byteOrder() == Exiv2::littleEndian, geometry);
+    }
     if(embedded.opcodes.empty() && compatible && o.verbose) {
       std::cerr << std::quoted(input.u8string()) << ": no supported embedded lens corrections\n";
     }
