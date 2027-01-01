@@ -21,7 +21,7 @@ Adobe publishes the DNG Specification patent license.
 
 libdngio uses GPL-3.0-or-later. Builds linked with libdngio use
 GPL-3.0-or-later for the combined program.
-[libdngio license](https://github.com/BR1py/libdngio/blob/v1.1.1/LICENSE)
+[libdngio license](https://github.com/BR1py/libdngio/blob/v1.2.0/LICENSE)
 
 The converter builds LibRaw at the revision supported by libdngio.
 LibRaw offers LGPL 2.1 or CDDL 1.0 and lists additional component notices.

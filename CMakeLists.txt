@@ -30,13 +30,13 @@ FetchContent_MakeAvailable(exiv2)
 
 pkg_check_modules(JXL REQUIRED IMPORTED_TARGET libjxl>=0.11 libjxl_threads>=0.11)
 
-set(LIBDNGIO_SOURCE_DIR "" CACHE PATH "Source directory for libdngio 1.1.1")
+set(LIBDNGIO_SOURCE_DIR "" CACHE PATH "Source directory for libdngio 1.2.0")
 if(NOT LIBDNGIO_SOURCE_DIR AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../libdngio/CMakeLists.txt")
   get_filename_component(LIBDNGIO_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../libdngio" ABSOLUTE)
 endif()
 if(NOT LIBDNGIO_SOURCE_DIR)
   FetchContent_Declare(dngio_source
-    URL https://github.com/BR1py/libdngio/archive/6b1d19505cb7ba89eaa5f5021027844af62af4ce.tar.gz)
+    URL https://github.com/BR1py/libdngio/archive/5e069f2d29aa5fa8642f27e01e53f40f66fb8f05.tar.gz)
   FetchContent_Populate(dngio_source)
   set(LIBDNGIO_SOURCE_DIR "${dngio_source_SOURCE_DIR}")
 endif()

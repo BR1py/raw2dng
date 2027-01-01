@@ -5,7 +5,7 @@ or inspect their compression and capture metadata from the command line on Linux
 
 > This product includes DNG technology under license by Adobe.
 
-raw2dng 0.2.0 uses libdngio 1.1.1 and patched LibRaw for DNG conversion.
+raw2dng 0.3.0 uses libdngio 1.2.0 and patched LibRaw for DNG conversion.
 Run `raw2dng --version` to see which library version your build uses.
 [Select source dependencies](BUILD.md#select-source-dependencies)
 
@@ -134,7 +134,7 @@ input tree and check for duplicate base names before enabling overwrite.
 | `--distance N` | Set the lossy JPEG XL distance from 0.01 to 25, overriding the quality mapping. Smaller values preserve more detail. |
 | `--effort N` | Set JPEG XL encoding effort from 1 to 9 (default 7). Higher values spend more time on encoding. |
 
-Builds with libdngio 1.1.1 use fixed 512×512 tiles for tiled JPEG XL output,
+libdngio uses fixed 512×512 tiles for tiled JPEG XL output,
 including lossless and lossy exports. With OpenMP enabled, tiled JPEG XL
 decoding and encoding can each use up to eight CPU threads.
 

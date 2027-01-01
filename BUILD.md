@@ -89,8 +89,8 @@ shared libraries loaded at runtime.
 
 The build helpers use `LIBDNGIO_SOURCE_DIR` when set, then a sibling
 `../libdngio` checkout if available. The download fallback is libdngio
-[v1.1.1](https://github.com/BR1py/libdngio/tree/v1.1.1), which uses 512×512
-JPEG XL tiles. Verify the linked version with `raw2dng --version`.
+[v1.2.0](https://github.com/BR1py/libdngio/tree/v1.2.0). Verify the linked
+version with `raw2dng --version`.
 
 The default LibRaw source is [revision c000f42](https://github.com/LibRaw/LibRaw/tree/c000f42d1fb1bd13d67481f2d79839593e94a4b2).
 CMake applies the libdngio patch to a build-local copy of unpatched LibRaw.
