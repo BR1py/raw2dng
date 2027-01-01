@@ -764,12 +764,13 @@ SelectedProfile select_profile(const std::optional<ProfileIndex> &index, bool le
       throw ProfileError("missing or invalid profile file: " + candidates.front().path.u8string());
     return candidates.front();
   }
-  std::string message = std::string(candidates.empty() ? "no " : "multiple ") +
-      (lens ? "lens" : "camera") + " profile matches for " + subject +
-      "; choose a profile file with " + option;
+  std::ostringstream message;
+  message << (candidates.empty() ? "no " : "multiple ") << (lens ? "lens" : "camera")
+          << " profile matches for " << subject << "; choose a profile file with " << option;
   for(const auto &candidate : candidates)
-    message += "\n  " + candidate.name + " (" + candidate.path.u8string() + ")";
-  throw ProfileError(message);
+    message << "\n  " << candidate.name << "\n    " << option << ' '
+            << std::quoted(candidate.path.generic_u8string());
+  throw ProfileError(message.str());
 }
 
 std::string read_profile_file(const fs::path &path) {
