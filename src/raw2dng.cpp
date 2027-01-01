@@ -86,7 +86,6 @@ struct Options {
   bool analyze = false;
   bool list_cameras = false;
   bool embed_original = false;
-  bool embedded_lens = false;
   std::optional<fs::path> profiles;
   std::string camera_profile, lens_profile;
   std::vector<fs::path> inputs;
@@ -144,7 +143,6 @@ void usage(std::ostream &out) {
     "                                      physically remove pixels first\n"
     "      --crop-extension N    restore 0..99 percent of excluded physical margins\n"
     "      --embed-original      embed the complete source file for exact recovery\n"
-    "      --embedded-lens-corrections  require compatible output for camera RAW lens corrections\n"
     "      --profiles FILE       SQLite profile index (default: DNGRAW_PROFILES)\n"
     "                            use none to disable profile selection\n"
     "  -cp, --camera_profile PROFILE  DCP path, exact index name, or none\n"
@@ -209,7 +207,6 @@ Options parse_options(int argc, char **argv) {
     if(arg == "--analyze" || arg == "--analyse") { o.analyze = true; continue; }
     if(arg == "--list-cameras") { o.list_cameras = true; continue; }
     if(arg == "--embed-original") { o.embed_original = true; continue; }
-    if(arg == "--embedded-lens-corrections") { o.embedded_lens = true; continue; }
     if(arg == "--profiles") {
       const auto path = require_value(i, argc, argv, arg);
       if(path.empty()) fail("--profiles requires a SQLite file path");
@@ -1294,9 +1291,7 @@ Rect transcode(const fs::path &input, const fs::path &output, const Options &o, 
   if(!dng && (o.lens_profile.empty() || (o.profiles_disabled() && o.lens_profile != "none"))) {
     const bool compatible = o.dng_version >= dngVersion_1_4_0_0 && !o.physical_crop &&
                             d.idata.colors == 3 && (d.idata.filters == 9 || d.idata.filters >= 1000);
-    if(compatible || o.embedded_lens) embedded = read_embedded_lens(exif);
-    if(!embedded.opcodes.empty() && !compatible)
-      fail("embedded lens corrections require DNG 1.4 or newer and an uncropped camera RAW mosaic");
+    if(compatible) embedded = read_embedded_lens(exif);
     if(embedded.opcodes.empty() && compatible && o.verbose) {
       std::cerr << std::quoted(input.u8string()) << ": no supported embedded lens corrections\n";
     }

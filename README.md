@@ -286,15 +286,14 @@ both camera-recorded lens corrections and LCP selection for camera RAW inputs.
 
 ### Use lens corrections recorded by the camera
 
-raw2dng prefers supported lens corrections recorded in Sony ARW, Fujifilm RAF,
-and Olympus or OM System ORF files. With DNG 1.4 or newer and an uncropped
-raw mosaic, it writes those corrections as DNG opcodes. Otherwise it can
-look for an LCP in the index. It also skips automatic LCP matching when an
-input DNG already contains Stage 3 correction instructions.
+raw2dng uses supported lens corrections from **Sony ARW**, **Fujifilm RAF**,
+and **Olympus or OM System ORF** files by default. With DNG 1.4 or newer and
+an uncropped raw mosaic, it writes those corrections as DNG opcodes.
+Otherwise it can look for an LCP in the index. It also skips automatic LCP
+matching when an input DNG already contains Stage 3 correction instructions.
 
-Use an explicit `-lp` path or name to select an LCP instead. Use
-`--embedded-lens-corrections` to report an error if supported camera
-correction data is available but the requested output cannot carry it.
+When converting a camera RAW file, use `-lp` with an LCP path or exact index
+name to override the camera-recorded correction.
 
 The conversion preserves the raw mosaic and fits the manufacturer's
 correction curves to the radial polynomials supported by DNG. The result
