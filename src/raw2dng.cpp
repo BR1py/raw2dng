@@ -9,7 +9,7 @@
 #include "libdngio_export.h"
 #include "libdngio_libraw.h"
 #include <jpeglib.h>
-#include <picojson.h>
+#include <sqlite3.h>
 
 #include <algorithm>
 #include <array>
@@ -23,8 +23,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <initializer_list>
 #include <iostream>
-#include <iterator>
 #include <limits>
 #include <memory>
 #include <numeric>
@@ -140,7 +140,7 @@ void usage(std::ostream &out) {
     "                                      physically remove pixels first\n"
     "      --crop-extension N    restore 0..99 percent of excluded physical margins\n"
     "      --embed-original      embed the complete source file for exact recovery\n"
-    "      --profiles FILE       profile index (default: DNGRAW_PROFILES)\n"
+    "      --profiles FILE       SQLite profile index (default: DNGRAW_PROFILES)\n"
     "  -cp, --camera_profile PROFILE  DCP path or exact name in the index\n"
     "  -lp, --lens-profile PROFILE    LCP path or exact name in the index\n"
     "                                 writes a Camera Raw reference to an installed profile\n"
@@ -205,7 +205,7 @@ Options parse_options(int argc, char **argv) {
     if(arg == "--embed-original") { o.embed_original = true; continue; }
     if(arg == "--profiles") {
       const auto path = require_value(i, argc, argv, arg);
-      if(path.empty()) fail("--profiles requires a JSON file path");
+      if(path.empty()) fail("--profiles requires a SQLite file path");
       o.profiles = fs::u8path(path);
       continue;
     }
@@ -658,17 +658,20 @@ struct ProfileError : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
+using ProfileDatabase = std::unique_ptr<sqlite3, decltype(&sqlite3_close)>;
+using ProfileQuery = std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)>;
+
 struct ProfileIndex {
   fs::path directory;
-  picojson::array cameras, lenses;
+  ProfileDatabase database;
+  bool cameras, lenses;
 };
 
-template<typename T>
-const T &profile_field(const picojson::value &entry, const char *key) {
-  if(!entry.is<picojson::object>()) throw ProfileError("invalid profile index record");
-  const auto &field = entry.get(key);
-  if(!field.is<T>()) throw ProfileError(std::string("invalid profile index field: ") + key);
-  return field.get<T>();
+ProfileQuery profile_query(sqlite3 *db, const char *sql) {
+  sqlite3_stmt *statement = nullptr;
+  if(sqlite3_prepare_v2(db, sql, -1, &statement, nullptr) != SQLITE_OK)
+    throw ProfileError(std::string("invalid SQLite profile index: ") + sqlite3_errmsg(db));
+  return ProfileQuery(statement, sqlite3_finalize);
 }
 
 std::optional<ProfileIndex> read_profiles(const Options &options) {
@@ -681,15 +684,24 @@ std::optional<ProfileIndex> read_profiles(const Options &options) {
 #endif
   }
   if(!path) return {};
-  std::ifstream file(*path, std::ios::binary);
-  if(!file) fail("cannot read profile index: " + path->u8string());
-  picojson::value root;
-  const auto error = picojson::parse(root, file);
-  if(!error.empty() || (file >> std::ws).peek() != EOF || !root.is<picojson::object>() ||
-     profile_field<double>(root, "schema") != 1)
-    fail("invalid profile index: " + path->u8string());
-  return ProfileIndex{path->parent_path(), profile_field<picojson::array>(root, "cameras"),
-                      profile_field<picojson::array>(root, "lenses")};
+  const auto absolute = fs::absolute(*path);
+  sqlite3 *db = nullptr;
+  const int status = sqlite3_open_v2(absolute.u8string().c_str(), &db, SQLITE_OPEN_READONLY, nullptr);
+  ProfileDatabase database(db, sqlite3_close);
+  if(status != SQLITE_OK)
+    fail("cannot open SQLite profile index: " + path->u8string());
+  // Hold a consistent index snapshot throughout a batch.
+  if(sqlite3_exec(db, "PRAGMA trusted_schema=OFF; BEGIN", nullptr, nullptr, nullptr) != SQLITE_OK)
+    fail("cannot read SQLite profile index: " + path->u8string());
+  const auto query = profile_query(db,
+      "SELECT EXISTS(SELECT 1 FROM profiles WHERE kind='camera'), "
+      "EXISTS(SELECT 1 FROM profiles WHERE kind='lens') "
+      "FROM pragma_application_id(), pragma_user_version() "
+      "WHERE application_id=0x52325049 AND user_version=1");
+  if(sqlite3_step(query.get()) != SQLITE_ROW)
+    fail("unsupported SQLite profile index: " + path->u8string());
+  return ProfileIndex{absolute.parent_path(), std::move(database),
+                      sqlite3_column_int(query.get(), 0) != 0, sqlite3_column_int(query.get(), 1) != 0};
 }
 
 struct SelectedProfile {
@@ -697,10 +709,9 @@ struct SelectedProfile {
   std::string name;
 };
 
-template<typename Matches>
 SelectedProfile select_profile(const std::optional<ProfileIndex> &index, bool lens,
                                const std::string &override_value, const std::string &description,
-                               Matches matches) {
+                               const char *sql, std::initializer_list<std::string> keys) {
   const auto option = lens ? "--lens-profile" : "--camera_profile";
   const auto suffix = lens ? ".lcp" : ".dcp";
   if(!override_value.empty()) {
@@ -711,16 +722,34 @@ SelectedProfile select_profile(const std::optional<ProfileIndex> &index, bool le
       return {path, {}};
     }
   }
-  if(override_value.empty() && (!index || (lens ? index->lenses : index->cameras).empty())) return {};
+  if(override_value.empty() && (!index || !(lens ? index->lenses : index->cameras))) return {};
 
   std::vector<SelectedProfile> candidates;
   if(index) {
-    for(const auto &entry : lens ? index->lenses : index->cameras) {
-      const auto &name = profile_field<std::string>(entry, "name");
-      const auto &relative = profile_field<std::string>(entry, "path");
-      if(override_value.empty() ? matches(entry) : override_value == name || override_value == relative)
-        candidates.push_back({index->directory / fs::u8path(relative), name});
+    auto *db = index->database.get();
+    const bool automatic = override_value.empty();
+    const auto query = profile_query(db, automatic ? sql :
+        "SELECT path, name FROM profiles WHERE kind=? AND (name=?2 OR path=?2) ORDER BY id");
+    int parameter = 0;
+    const auto bind = [&](const std::string &key) {
+      if(sqlite3_bind_text(query.get(), ++parameter, key.c_str(), -1, SQLITE_TRANSIENT) != SQLITE_OK)
+        throw ProfileError(std::string("cannot query SQLite profile index: ") + sqlite3_errmsg(db));
+    };
+    if(automatic) {
+      for(const auto &key : keys) bind(key);
+    } else {
+      bind(lens ? "lens" : "camera");
+      bind(override_value);
     }
+    int result;
+    while((result = sqlite3_step(query.get())) == SQLITE_ROW) {
+      const auto path = reinterpret_cast<const char *>(sqlite3_column_text(query.get(), 0));
+      const auto name = reinterpret_cast<const char *>(sqlite3_column_text(query.get(), 1));
+      if(!path || !*path || !name) throw ProfileError("invalid SQLite profile index record");
+      candidates.push_back({index->directory / fs::u8path(path), name});
+    }
+    if(result != SQLITE_DONE)
+      throw ProfileError(std::string("cannot query SQLite profile index: ") + sqlite3_errmsg(db));
   }
   const auto subject = override_value.empty() ? description : override_value;
   if(candidates.size() == 1) {
@@ -1169,13 +1198,10 @@ Rect transcode(const fs::path &input, const fs::path &output, const Options &o, 
   const std::string model = make.empty() && camera_model.empty() ? "Unknown camera" : make + " " + camera_model;
   if(profiles || !o.camera_profile.empty() || !o.lens_profile.empty()) {
     const auto embedded_model = camera_name(50708, "");
-    const auto normalized_model = lower(std::string(d.idata.normalized_make) + " " + d.idata.normalized_model);
-    const auto matches_camera = [&](const picojson::value &entry) {
-      const auto target = lower(profile_field<std::string>(entry, "camera"));
-      return !target.empty() && (target == lower(model) || target == lower(embedded_model) ||
-                                 target == normalized_model);
-    };
-    camera = select_profile(profiles, false, o.camera_profile, model, matches_camera);
+    const auto normalized_model = std::string(d.idata.normalized_make) + " " + d.idata.normalized_model;
+    camera = select_profile(profiles, false, o.camera_profile, model,
+        "SELECT path, name FROM profiles WHERE kind='camera' AND camera<>'' AND camera IN (?,?,?) ORDER BY id",
+        {model, embedded_model, normalized_model});
     if(!camera.path.empty() && o.dng_version < dngVersion_1_4_0_0)
       throw ProfileError("camera profiles require --dng-version 1.4 or newer");
     const auto lens_tag = exif.findKey(Exiv2::ExifKey("Exif.Photo.LensModel"));
@@ -1185,19 +1211,13 @@ Rect transcode(const fs::path &input, const fs::path &output, const Options &o, 
       const auto tag = Exiv2::lensName(exif);
       if(tag != exif.end()) lens_name = tag->print(&exif);
     }
-    const auto matches_lens = [&](const picojson::value &entry) {
-      const auto &matches = profile_field<picojson::array>(entry, "matches");
-      return std::any_of(matches.begin(), matches.end(), [&](const auto &match) {
-        const auto m = lower(profile_field<std::string>(match, "make"));
-        const auto body = lower(profile_field<std::string>(match, "model"));
-        const auto target = lower(profile_field<std::string>(match, "lens"));
-        return profile_field<bool>(match, "raw") && !target.empty() && target == lower(lens_name) &&
-               (m.empty() || m == lower(make) || m == lower(d.idata.normalized_make)) &&
-               (body.empty() || body == lower(camera_model) || body == lower(d.idata.normalized_model));
-      });
-    };
     lens = select_profile(profiles, true, o.lens_profile,
-                          lens_name.empty() ? model + " (unknown lens)" : model + " / " + lens_name, matches_lens);
+        lens_name.empty() ? model + " (unknown lens)" : model + " / " + lens_name,
+        "SELECT p.path, p.name FROM profiles p JOIN "
+        "(SELECT DISTINCT profile FROM lens_matches WHERE raw=1 AND lens=? "
+        "AND make IN ('',?,?) AND model IN ('',?,?)) m ON p.id=m.profile "
+        "WHERE p.kind='lens' ORDER BY p.id",
+        {lens_name, make, d.idata.normalized_make, camera_model, d.idata.normalized_model});
   }
   const bool dng = raw.imgdata.idata.dng_version != 0;
   const auto group = dng ? raw_group(exif) : "Image";

@@ -54,7 +54,7 @@ Use a Debian 12 container or virtual machine if your build host has a newer glib
 sudo apt-get update
 sudo apt-get install build-essential cmake ninja-build pkg-config binutils \
   git curl ca-certificates util-linux libjpeg-dev zlib1g-dev \
-  libexpat1-dev libbrotli-dev liblcms2-dev
+  libexpat1-dev libbrotli-dev liblcms2-dev libsqlite3-dev
 ./build-linux.sh --jobs 4
 ```
 
@@ -108,7 +108,7 @@ directories when switching toolchains or dependency versions.
 ## Build directly with CMake
 
 This build requires C and C++17 compilers, CMake 3.18 or newer, Git, pkg-config,
-JPEG, zlib, Expat, and libjxl and libjxl_threads 0.11 or newer. Building
+JPEG, zlib, Expat, SQLite, and libjxl and libjxl_threads 0.11 or newer. Building
 the bundled libjxl also requires Brotli.
 
 ```sh

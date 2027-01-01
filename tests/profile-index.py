@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Smoke-test the standalone profile index with a manually organized directory."""
 
-import json
+from contextlib import closing
 from pathlib import Path
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -20,6 +21,13 @@ def write_dcp(path, name):
         + model
         + profile
     )
+
+
+def read_index(path):
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        profiles = db.execute("SELECT kind, path, name, version FROM profiles ORDER BY id").fetchall()
+        lenses = db.execute("SELECT raw, lens, make, model FROM lens_matches ORDER BY profile").fetchall()
+        return profiles, lenses
 
 
 builder = Path(__file__).resolve().parents[1] / "scripts/build_profile_index.py"
@@ -42,19 +50,17 @@ with TemporaryDirectory() as directory:
           </rdf:li></rdf:RDF>""",
         encoding="utf-8",
     )
-    index = root / "index.json"
+    index = root / "profiles.sqlite"
     for mode in ("--relative-paths", "--absolute-paths"):
         subprocess.run([sys.executable, builder, profiles, "-o", index, mode], check=True)
-        data = json.loads(index.read_text(encoding="utf-8"))
-        cameras = {entry["name"]: entry for entry in data["cameras"]}
-        assert len(cameras) == 3
-        assert cameras["Camera Standard v2"]["version"] == 2
-        assert "version" not in cameras["Camera Cinelike V2"]
-        lens, = data["lenses"]
-        assert "version" not in lens
-        assert lens["matches"] == [{"make": "Nikon", "model": "", "lens": "50 mm", "raw": True}]
-        for record in [*cameras.values(), lens]:
-            path = Path(record["path"])
+        data, aliases = read_index(index)
+        cameras = {name: version for kind, _, name, version in data if kind == "camera"}
+        assert cameras == {"Camera Standard": None, "Camera Standard v2": 2, "Camera Cinelike V2": None}
+        lens, = [row for row in data if row[0] == "lens"]
+        assert lens[2:] == ("Test lens", None)
+        assert aliases == [(1, "50 mm", "Nikon", "")]
+        for _, stored_path, _, _ in data:
+            path = Path(stored_path)
             assert path.is_absolute() == (mode == "--absolute-paths")
             assert (index.parent / path).is_file()
 
@@ -64,26 +70,30 @@ with TemporaryDirectory() as directory:
     (extras / "another.lcp").write_bytes((profiles / "lens.LCP").read_bytes())
     append = [sys.executable, builder, extras, "-o", index, "--append"]
     subprocess.run(append, check=True)
-    merged = json.loads(index.read_text(encoding="utf-8"))
-    assert merged["cameras"][:-1] == data["cameras"]
-    assert merged["lenses"][:-1] == data["lenses"]
-    assert merged["cameras"][-1]["path"] == "extra profiles/another.dcp"
-    assert merged["lenses"][-1]["path"] == "extra profiles/another.lcp"
+    merged, merged_aliases = read_index(index)
+    assert merged[:-2] == data
+    assert merged[-2:] == [
+        ("camera", "extra profiles/another.dcp", "Camera Standard", None),
+        ("lens", "extra profiles/another.lcp", "Test lens", None),
+    ]
+    assert merged_aliases == aliases * 2
 
     subprocess.run([*append, "--absolute-paths"], check=True)
-    assert json.loads(index.read_text(encoding="utf-8")) == merged
+    assert read_index(index) == (merged, merged_aliases)
 
     lock = index.with_name(index.name + ".lock")
     lock.mkdir()
     result = subprocess.run(append, capture_output=True, text=True)
     assert result.returncode == 1 and "profile index is locked" in result.stderr
-    assert json.loads(index.read_text(encoding="utf-8")) == merged
+    assert read_index(index) == (merged, merged_aliases)
     lock.rmdir()
 
-    index.write_text('{"schema": 2}', encoding="utf-8")
+    with closing(sqlite3.connect(index)) as db:
+        db.execute("PRAGMA user_version=2")
+    before = index.read_bytes()
     result = subprocess.run(append, capture_output=True, text=True)
-    assert result.returncode == 1 and "unsupported profile index schema" in result.stderr
-    assert index.read_text(encoding="utf-8") == '{"schema": 2}'
+    assert result.returncode == 1 and "unsupported SQLite profile index" in result.stderr
+    assert index.read_bytes() == before
 
     index.unlink()
     result = subprocess.run(append, capture_output=True, text=True)

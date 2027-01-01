@@ -4,12 +4,11 @@
 import argparse
 from pathlib import Path
 import shutil
-import struct
+import sqlite3
 import subprocess
 from tempfile import TemporaryDirectory
-from xml.etree.ElementTree import ParseError
 
-from build_profile_index import write_index
+from build_profile_index import INDEX_NAME, write_index
 
 
 PROFILES = {"CameraProfiles": ".dcp", "LensProfiles": ".lcp"}
@@ -57,15 +56,15 @@ def main():
                 counts[suffix] = count
             if output.exists() or output.is_symlink():
                 parser.exit(1, f"Output directory already exists: {output}\n")
-            write_index(profiles, profiles / "profiles.json")
+            write_index(profiles, profiles / INDEX_NAME)
             profiles.rename(output)
     except subprocess.CalledProcessError:
         parser.exit(1, "Could not extract the profiles. Pass the full Adobe DNG Converter setup EXE.\n")
-    except (OSError, ValueError, struct.error, ParseError) as error:
+    except (OSError, ValueError, OverflowError, sqlite3.Error) as error:
         parser.exit(1, f"{error}\n")
 
     print(f"Extracted {counts['.dcp']:,} DCP and {counts['.lcp']:,} LCP profiles to {output}")
-    print(f"Profile index: {output / 'profiles.json'}")
+    print(f"Profile index: {output / INDEX_NAME}")
 
 
 if __name__ == "__main__":

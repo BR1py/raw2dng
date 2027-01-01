@@ -193,6 +193,31 @@ cropping and deliberately ignore the additional metadata crop.
 Run `./build-raw2dng/raw2dng --help` for all options. Output files are written atomically and
 existing files are not replaced unless `--overwrite` is supplied.
 
+## Camera and lens profiles
+
+Use the standalone Python builder to index a directory of DCP and LCP files.
+The SQLite database stores references to the original files. Keep those files
+available to raw2dng.
+
+```sh
+python3 scripts/build_profile_index.py /path/to/profiles -o profiles.sqlite
+python3 scripts/build_profile_index.py /path/to/more-profiles --append -o profiles.sqlite
+raw2dng --profiles profiles.sqlite photo.ARW
+```
+
+Paths are relative to the database by default. Use `--absolute-paths` to store
+absolute paths. Rebuild an older JSON index from the profile directories.
+
+`--profiles` overrides `DNGRAW_PROFILES`. If an indexed profile type has no
+match or multiple matches, raw2dng stops with an error. Use
+`-cp` or `--camera_profile` and `-lp` or `--lens-profile` with a profile path
+to bypass automatic matching. An exact index name also works when it identifies
+a single profile.
+
+raw2dng embeds the selected DCP in the DNG and records the selected LCP as
+a Camera Raw XMP reference. Adobe Camera Raw requires the referenced LCP to
+be installed.
+
 ## RAW data and metadata
 
 LibRaw supplies the camera model, sensor data and calibration for camera

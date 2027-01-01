@@ -16,6 +16,7 @@ find_package(PkgConfig REQUIRED)
 find_package(JPEG REQUIRED)
 find_package(Threads REQUIRED)
 find_package(ZLIB REQUIRED)
+find_package(SQLite3 REQUIRED)
 include(FetchContent)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 set(EXIV2_BUILD_EXIV2_COMMAND OFF CACHE BOOL "" FORCE)
@@ -84,7 +85,6 @@ add_custom_target(raw2dng_build_info
 add_executable(raw2dng src/raw2dng.cpp)
 add_dependencies(raw2dng raw2dng_build_info)
 target_include_directories(raw2dng PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
-target_include_directories(raw2dng SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/external/picojson")
 target_compile_definitions(raw2dng PRIVATE
   RAW2DNG_VERSION="${PROJECT_VERSION}"
   RAW2DNG_BUILD="${CMAKE_SYSTEM_NAME} ${CMAKE_SYSTEM_PROCESSOR} $<CONFIG>"
@@ -111,7 +111,7 @@ if(RAW2DNG_PORTABLE_LINUX)
 endif()
 target_link_libraries(raw2dng PRIVATE
   dngio dngio::libraw exiv2lib PkgConfig::JXL
-  JPEG::JPEG ZLIB::ZLIB Threads::Threads ${CMAKE_DL_LIBS})
+  JPEG::JPEG ZLIB::ZLIB SQLite::SQLite3 Threads::Threads ${CMAKE_DL_LIBS})
 
 if(MINGW)
   enable_language(RC)
@@ -123,5 +123,3 @@ endif()
 
 install(TARGETS raw2dng RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES scripts/build_profile_index.py DESTINATION ${CMAKE_INSTALL_DATADIR}/raw2dng)
-install(FILES external/picojson/LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/raw2dng
-  RENAME PicoJSON.txt)

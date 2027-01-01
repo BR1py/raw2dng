@@ -36,7 +36,6 @@ with ZipFile(output.with_suffix('.part'), 'w', ZIP_DEFLATED) as package:
                  'scripts/ucrt64.sha256', 'scripts/build_profile_index.py'):
         package.write(root / name, name)
     package.write(libdngio / 'LICENSE', 'licenses/libdngio.txt')
-    package.write(root / 'external/picojson/LICENSE', 'licenses/PicoJSON.txt')
     for name in ('COPYRIGHT', 'LICENSE.LGPL', 'LICENSE.CDDL'):
         package.write(libraw / name, 'licenses/LibRaw/' + name)
     for name in ("COPYING", "LICENSE.txt"):
@@ -44,7 +43,7 @@ with ZipFile(output.with_suffix('.part'), 'w', ZIP_DEFLATED) as package:
     notices = ucrt / 'share/licenses'
     for component in ('brotli', 'expat', 'highway', 'jbigkit', 'lcms2', 'lerc', 'libdeflate',
                       'libgcc', 'libjpeg-turbo', 'libjxl', 'libstdc++', 'libtiff',
-                      'libwebp', 'libwinpthread', 'xz', 'zlib', 'zstd'):
+                      'libwebp', 'libwinpthread', 'sqlite', 'xz', 'zlib', 'zstd'):
         for path in (notices / component).rglob('*'):
             if path.is_file():
                 package.write(path, 'licenses/' + str(path.relative_to(notices)))

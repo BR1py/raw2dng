@@ -2,10 +2,11 @@
 """Index DCP and LCP files in a profile directory for raw2dng."""
 
 import argparse
-import json
+from contextlib import closing
 import os
 from pathlib import Path
 import re
+import sqlite3
 import struct
 from tempfile import NamedTemporaryFile
 import xml.etree.ElementTree as ET
@@ -13,6 +14,30 @@ import xml.etree.ElementTree as ET
 
 LENS_NS = "{http://ns.adobe.com/photoshop/1.0/camera-profile}"
 RDF = "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}"
+INDEX_NAME = "profiles.sqlite"
+APPLICATION_ID = 0x52325049
+SCHEMA_VERSION = 1
+SCHEMA = """
+CREATE TABLE profiles (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('camera', 'lens')),
+    path TEXT NOT NULL,
+    name TEXT NOT NULL,
+    camera TEXT COLLATE NOCASE NOT NULL DEFAULT '',
+    version INTEGER
+);
+CREATE INDEX camera_match ON profiles(kind, camera);
+CREATE INDEX profile_name ON profiles(kind, name);
+CREATE UNIQUE INDEX profile_path ON profiles(kind, path);
+CREATE TABLE lens_matches (
+    profile INTEGER NOT NULL REFERENCES profiles(id),
+    raw INTEGER NOT NULL CHECK (raw IN (0, 1)),
+    lens TEXT COLLATE NOCASE NOT NULL,
+    make TEXT COLLATE NOCASE NOT NULL,
+    model TEXT COLLATE NOCASE NOT NULL
+);
+CREATE INDEX lens_match ON lens_matches(raw, lens, make, model, profile);
+"""
 
 
 def camera_profile(path):
@@ -94,72 +119,77 @@ def write_index(profiles, output, absolute_paths=False, append=False):
     except FileExistsError as error:
         raise ValueError(f"profile index is locked: {lock}") from error
     try:
-        save_index(output, cameras, lenses, append)
+        if append:
+            with closing(sqlite3.connect(output.as_uri() + "?mode=rw", uri=True)) as db:
+                save_profiles(db, output, cameras, lenses)
+        else:
+            with NamedTemporaryFile(dir=output.parent, delete=False) as file:
+                temporary = Path(file.name)
+            try:
+                with closing(sqlite3.connect(temporary)) as db:
+                    db.executescript(SCHEMA)
+                    db.execute(f"PRAGMA application_id={APPLICATION_ID}")
+                    db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+                    save_profiles(db, output, cameras, lenses)
+                temporary.replace(output)
+            finally:
+                temporary.unlink(missing_ok=True)
     finally:
         lock.rmdir()
 
 
-def save_index(output, cameras, lenses, append):
-    index = {"schema": 1, "cameras": [], "lenses": []}
-    if append:
-        with output.open(encoding="utf-8") as file:
-            index = json.load(file)
-        if not isinstance(index, dict) or type(index.get("schema")) is not int or index["schema"] != 1:
-            raise ValueError(f"unsupported profile index schema: {output}")
+def save_profiles(db, output, cameras, lenses):
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        if (db.execute("PRAGMA application_id").fetchone()[0] != APPLICATION_ID
+                or db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION):
+            raise ValueError(f"unsupported SQLite profile index: {output}")
 
-    for kind, additions, identity, identity_type in (
-        ("cameras", cameras, "camera", str), ("lenses", lenses, "matches", list)
-    ):
-        entries = index.get(kind)
-        if not isinstance(entries, list) or any(
-            not isinstance(entry, dict)
-            or not isinstance(entry.get("path"), str)
-            or not entry["path"]
-            or not isinstance(entry.get("name"), str)
-            or not isinstance(entry.get(identity), identity_type)
-            for entry in entries
-        ):
-            raise ValueError(f"invalid {kind} entries in profile index: {output}")
+        def path_key(path):
+            return os.path.normcase(os.path.normpath(output.parent / path))
 
-        def path_key(entry):
-            return os.path.normcase(os.path.normpath(output.parent / entry["path"]))
+        known_paths = {(kind, path_key(path)) for kind, path in db.execute("SELECT kind, path FROM profiles")}
+        for kind, additions in (("camera", cameras), ("lens", lenses)):
+            for entry in additions:
+                key = (kind, path_key(entry["path"]))
+                if key in known_paths:
+                    continue
+                known_paths.add(key)
+                profile = db.execute("INSERT INTO profiles(kind, path, name, camera) VALUES (?, ?, ?, ?)",
+                                     (kind, entry["path"], entry["name"], entry.get("camera", ""))).lastrowid
+                db.executemany("INSERT INTO lens_matches VALUES (?, ?, ?, ?, ?)", [
+                    (profile, match["raw"], match["lens"], match["make"], match["model"])
+                    for match in entry.get("matches", [])
+                ])
 
-        known_paths = {path_key(entry) for entry in entries}
-        entries.extend(entry for entry in additions if path_key(entry) not in known_paths)
+        aliases = {}
+        for profile, *match in db.execute("SELECT profile, raw, lens, make, model FROM lens_matches"):
+            aliases.setdefault(profile, []).append(tuple(match))
+        records = [(id_, name, (kind, camera, tuple(sorted(aliases.get(id_, [])))))
+                   for id_, kind, name, camera in db.execute("SELECT id, kind, name, camera FROM profiles")]
         # A version-like suffix is meaningful when a profile with the base name exists.
-        names = {(json.dumps(entry[identity]), entry["name"]) for entry in entries}
-        for entry in entries:
-            version = re.fullmatch(r"(.+) [vV]([1-9][0-9]*)", entry["name"])
-            if version and (json.dumps(entry[identity]), version[1]) in names:
-                entry["version"] = int(version[2])
-
-    file = NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n", dir=output.parent,
-                              delete=False)
-    temporary = Path(file.name)
-    try:
-        with file:
-            json.dump(index, file, ensure_ascii=False, indent=2)
-            file.write("\n")
-        temporary.replace(output)
-    finally:
-        temporary.unlink(missing_ok=True)
+        names = {(identity, name) for _, name, identity in records}
+        for id_, name, identity in records:
+            version = re.fullmatch(r"(.+) [vV]([1-9][0-9]*)", name)
+            if version and (identity, version[1]) in names:
+                db.execute("UPDATE profiles SET version=? WHERE id=?", (int(version[2]), id_))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, help="directory containing the profiles")
-    parser.add_argument("-o", "--output", type=Path, help="JSON file (default: DIRECTORY/profiles.json)")
-    parser.add_argument("--append", action="store_true", help="add profiles to an existing JSON file")
+    parser.add_argument("-o", "--output", type=Path, help=f"SQLite file (default: DIRECTORY/{INDEX_NAME})")
+    parser.add_argument("--append", action="store_true", help="add profiles to an existing SQLite index")
     paths = parser.add_mutually_exclusive_group()
     paths.add_argument("--absolute-paths", action="store_true", help="store absolute profile paths")
     paths.add_argument("--relative-paths", action="store_false", dest="absolute_paths",
-                       help="store paths relative to the JSON file (default)")
+                       help="store paths relative to the database (default)")
     parser.set_defaults(absolute_paths=False)
     args = parser.parse_args()
-    output = args.output or args.directory / "profiles.json"
+    output = args.output or args.directory / INDEX_NAME
     try:
         write_index(args.directory, output, args.absolute_paths, args.append)
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, OverflowError, sqlite3.Error) as error:
         parser.exit(1, f"{error}\n")
     print(f"Profile index: {output}")
 

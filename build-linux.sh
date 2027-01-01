@@ -54,7 +54,6 @@ strip -o "$destination/raw2dng" "$build_dir/raw2dng"
 cp "$root"/{README.md,BUILD.md,COPYING,LICENSING.md} "$destination/"
 cp "$root/scripts/build_profile_index.py" "$destination/scripts/"
 cp "$dngio_source/LICENSE" "$destination/licenses/libdngio.txt"
-cp "$root/external/picojson/LICENSE" "$destination/licenses/PicoJSON.txt"
 cp "$raw_source"/{COPYRIGHT,LICENSE.LGPL,LICENSE.CDDL} "$destination/licenses/LibRaw/"
 cp "$build_dir/_deps/exiv2-src"/{COPYING,LICENSE.txt} "$destination/licenses/Exiv2/"
 jxl="$root/external/libjxl"
@@ -62,7 +61,7 @@ cp "$jxl/LICENSE" "$destination/licenses/JPEG-XL.txt"
 cp "$jxl/third_party/highway/LICENSE" "$destination/licenses/Highway.txt"
 cp "$jxl/third_party/highway/LICENSE-BSD3" "$destination/licenses/Highway-BSD3.txt"
 cp "$jxl/third_party/skcms/LICENSE" "$destination/licenses/skcms.txt"
-for name in libjpeg62-turbo-dev zlib1g-dev libtiff-dev libexpat1-dev \
+for name in libjpeg62-turbo-dev zlib1g-dev libtiff-dev libexpat1-dev libsqlite3-dev \
             libbrotli-dev libjbig-dev libwebp-dev libzstd-dev liblzma-dev libdeflate-dev \
             liblerc-dev libstdc++-12-dev libgcc-12-dev gcc-12-base; do
   if [[ -f /usr/share/doc/$name/copyright ]]; then
