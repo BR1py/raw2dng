@@ -1270,7 +1270,9 @@ Rect transcode(const fs::path &input, const fs::path &output, const Options &o, 
   m.active_area[2] = pixels.active.bottom; m.active_area[3] = pixels.active.right;
   if(pixels.repeat == 6) m.xtrans = pixels.pattern.data();
   if(pixels.repeat == 2) std::copy_n(pixels.pattern.data(), 4, m.cfa);
-  const auto exposure = find_tag(exif, group, 50730);
+  auto exposure = find_tag(exif, "Image", 50730);
+  if(group != "Image" && (exposure == exif.end() || !exposure->count()))
+    exposure = find_tag(exif, group, 50730);
   if(exposure != exif.end() && exposure->count()) m.baseline_exposure = exposure->toFloat();
 
   dngio_dng_metadata *metadata = nullptr;

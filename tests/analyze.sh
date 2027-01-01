@@ -54,6 +54,9 @@ check_raw_conversion raw-pixls-us/09.canon.sraw1.cr2 'Linear Raw' 'EOS 5D Mark I
 
 # ExifTool provides an independent check when it is installed.
 if command -v exiftool >/dev/null; then
+  "$bin" --profiles none --preview-size 0 --effort 1 -o "$tmp" "$fixtures/TEST2_lossy_dng_converter.dng"
+  [[ $(exiftool -q -q -n -s3 -IFD0:BaselineExposure "$tmp/TEST2_lossy_dng_converter.dng") == 0.35 ]]
+
   exiftool -q -q -s3 -HistoryParameters "$tmp/TEST6.dng" |
     grep -F 'JXL distance=1.45 quality=85'
   [[ $(exiftool -q -q -s3 -SonyModelID "$tmp/TEST1.dng") == ILCE-7RM5 ]]
