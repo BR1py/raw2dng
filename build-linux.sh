@@ -49,10 +49,12 @@ package="raw2dng-$version-linux-x86_64"
 stage=$(mktemp -d "$build_dir/package.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 destination="$stage/$package"
-mkdir -p "$destination/licenses/LibRaw" "$destination/licenses/Exiv2"
+mkdir -p "$destination/licenses/LibRaw" "$destination/licenses/Exiv2" "$destination/scripts"
 strip -o "$destination/raw2dng" "$build_dir/raw2dng"
 cp "$root"/{README.md,BUILD.md,COPYING,LICENSING.md} "$destination/"
+cp "$root/scripts/build_profile_index.py" "$destination/scripts/"
 cp "$dngio_source/LICENSE" "$destination/licenses/libdngio.txt"
+cp "$root/external/picojson/LICENSE" "$destination/licenses/PicoJSON.txt"
 cp "$raw_source"/{COPYRIGHT,LICENSE.LGPL,LICENSE.CDDL} "$destination/licenses/LibRaw/"
 cp "$build_dir/_deps/exiv2-src"/{COPYING,LICENSE.txt} "$destination/licenses/Exiv2/"
 jxl="$root/external/libjxl"

@@ -9,6 +9,7 @@
 #include "libdngio_export.h"
 #include "libdngio_libraw.h"
 #include <jpeglib.h>
+#include <picojson.h>
 
 #include <algorithm>
 #include <array>
@@ -23,6 +24,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <numeric>
@@ -83,6 +85,8 @@ struct Options {
   bool analyze = false;
   bool list_cameras = false;
   bool embed_original = false;
+  std::optional<fs::path> profiles;
+  std::string camera_profile, lens_profile;
   std::vector<fs::path> inputs;
 };
 
@@ -136,6 +140,10 @@ void usage(std::ostream &out) {
     "                                      physically remove pixels first\n"
     "      --crop-extension N    restore 0..99 percent of excluded physical margins\n"
     "      --embed-original      embed the complete source file for exact recovery\n"
+    "      --profiles FILE       profile index (default: DNGRAW_PROFILES)\n"
+    "  -cp, --camera_profile PROFILE  DCP path or exact name in the index\n"
+    "  -lp, --lens-profile PROFILE    LCP path or exact name in the index\n"
+    "                                 writes a Camera Raw reference to an installed profile\n"
     "  -r, --recursive           recursively scan directory inputs\n"
     "  -f, --overwrite           replace existing outputs\n"
     "  -v, --verbose             report conversion details\n"
@@ -195,6 +203,19 @@ Options parse_options(int argc, char **argv) {
     if(arg == "--analyze" || arg == "--analyse") { o.analyze = true; continue; }
     if(arg == "--list-cameras") { o.list_cameras = true; continue; }
     if(arg == "--embed-original") { o.embed_original = true; continue; }
+    if(arg == "--profiles") {
+      const auto path = require_value(i, argc, argv, arg);
+      if(path.empty()) fail("--profiles requires a JSON file path");
+      o.profiles = fs::u8path(path);
+      continue;
+    }
+    if(arg == "-cp" || arg == "--camera_profile" || arg == "--camera-profile" ||
+       arg == "-lp" || arg == "--lens-profile") {
+      const auto value = require_value(i, argc, argv, arg);
+      if(value.empty()) fail(arg + " requires a profile path or name");
+      (arg == "-lp" || arg == "--lens-profile" ? o.lens_profile : o.camera_profile) = value;
+      continue;
+    }
     if(arg == "-f" || arg == "--overwrite") { o.overwrite = true; continue; }
     if(arg == "-r" || arg == "--recursive") { o.recursive = true; continue; }
     if(arg == "-v" || arg == "--verbose") { o.verbose = true; continue; }
@@ -633,8 +654,175 @@ void finalize_dng_tags(const fs::path &path, const Rect &crop, const std::vector
   if(!file) fail("cannot close generated DNG metadata");
 }
 
+struct ProfileError : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
+struct ProfileIndex {
+  fs::path directory;
+  picojson::array cameras, lenses;
+};
+
+template<typename T>
+const T &profile_field(const picojson::value &entry, const char *key) {
+  if(!entry.is<picojson::object>()) throw ProfileError("invalid profile index record");
+  const auto &field = entry.get(key);
+  if(!field.is<T>()) throw ProfileError(std::string("invalid profile index field: ") + key);
+  return field.get<T>();
+}
+
+std::optional<ProfileIndex> read_profiles(const Options &options) {
+  auto path = options.profiles;
+  if(!path) {
+#ifdef _WIN32
+    if(const auto *env = _wgetenv(L"DNGRAW_PROFILES"); env && *env) path = fs::path(env);
+#else
+    if(const auto *env = std::getenv("DNGRAW_PROFILES"); env && *env) path = fs::u8path(env);
+#endif
+  }
+  if(!path) return {};
+  std::ifstream file(*path, std::ios::binary);
+  if(!file) fail("cannot read profile index: " + path->u8string());
+  picojson::value root;
+  const auto error = picojson::parse(root, file);
+  if(!error.empty() || (file >> std::ws).peek() != EOF || !root.is<picojson::object>() ||
+     profile_field<double>(root, "schema") != 1)
+    fail("invalid profile index: " + path->u8string());
+  return ProfileIndex{path->parent_path(), profile_field<picojson::array>(root, "cameras"),
+                      profile_field<picojson::array>(root, "lenses")};
+}
+
+struct SelectedProfile {
+  fs::path path;
+  std::string name;
+};
+
+template<typename Matches>
+SelectedProfile select_profile(const std::optional<ProfileIndex> &index, bool lens,
+                               const std::string &override_value, const std::string &description,
+                               Matches matches) {
+  const auto option = lens ? "--lens-profile" : "--camera_profile";
+  const auto suffix = lens ? ".lcp" : ".dcp";
+  if(!override_value.empty()) {
+    const auto path = fs::u8path(override_value);
+    if(fs::is_regular_file(path)) {
+      if(lower(path.extension().u8string()) != suffix)
+        throw ProfileError(std::string(option) + " requires a " + suffix + " file");
+      return {path, {}};
+    }
+  }
+  if(override_value.empty() && (!index || (lens ? index->lenses : index->cameras).empty())) return {};
+
+  std::vector<SelectedProfile> candidates;
+  if(index) {
+    for(const auto &entry : lens ? index->lenses : index->cameras) {
+      const auto &name = profile_field<std::string>(entry, "name");
+      const auto &relative = profile_field<std::string>(entry, "path");
+      if(override_value.empty() ? matches(entry) : override_value == name || override_value == relative)
+        candidates.push_back({index->directory / fs::u8path(relative), name});
+    }
+  }
+  const auto subject = override_value.empty() ? description : override_value;
+  if(candidates.size() == 1) {
+    if(!fs::is_regular_file(candidates.front().path) ||
+       lower(candidates.front().path.extension().u8string()) != suffix)
+      throw ProfileError("missing or invalid profile file: " + candidates.front().path.u8string());
+    return candidates.front();
+  }
+  std::string message = std::string(candidates.empty() ? "no " : "multiple ") +
+      (lens ? "lens" : "camera") + " profile matches for " + subject +
+      "; choose a profile file with " + option;
+  for(const auto &candidate : candidates)
+    message += "\n  " + candidate.name + " (" + candidate.path.u8string() + ")";
+  throw ProfileError(message);
+}
+
+std::string read_profile_file(const fs::path &path) {
+  std::ifstream file(path, std::ios::binary | std::ios::ate);
+  const auto size = file.tellg();
+  if(size <= 0 || size > 64 * 1024 * 1024)
+    throw ProfileError("cannot read profile file: " + path.u8string());
+  std::string content(static_cast<size_t>(size), '\0');
+  file.seekg(0);
+  if(!file.read(content.data(), size))
+    throw ProfileError("cannot read profile file: " + path.u8string());
+  return content;
+}
+
+void set_camera_profile(Exiv2::ExifData &exif, Exiv2::XmpData &xmp, const SelectedProfile &profile,
+                        uint32_t target_version) {
+  auto content = read_profile_file(profile.path);
+  if(content.compare(0, 4, "IIRC") == 0) content.replace(2, 2, "*\0", 2);
+  else if(content.compare(0, 4, "MMCR") == 0) content.replace(2, 2, "\0*", 2);
+  else throw ProfileError("invalid DCP header: " + profile.path.u8string());
+  Exiv2::ExifData dcp;
+  Exiv2::IptcData iptc;
+  Exiv2::XmpData unused;
+  Exiv2::TiffParser::decode(dcp, iptc, unused,
+                          reinterpret_cast<const Exiv2::byte *>(content.data()), content.size());
+  const auto matrix = find_tag(dcp, "Image", 50721);
+  if(matrix == dcp.end() || matrix->count() != 9)
+    throw ProfileError("DCP requires a three-channel color matrix: " + profile.path.u8string());
+  if(tag_number(dcp, "Image", 50941) == 2)
+    throw ProfileError("DCP embedding policy does not allow embedding: " + profile.path.u8string());
+
+  uint32_t required = dngVersion_1_4_0_0;
+  // Keep the output camera identity and replace only the primary profile fields.
+  for(const uint16_t tag : {50721, 50722, 50725, 50726, 50778, 50779, 50932, 50936, 50937, 50938, 50939, 50940,
+                            50941, 50942, 50964, 50965, 50981, 50982, 51107, 51108, 51109, 51110,
+                            52529, 52531, 52532, 52533, 52534, 52535, 52537, 52538, 52549, 52551, 52552}) {
+    const auto existing = exif.findKey(Exiv2::ExifKey(tag, "Image"));
+    if(existing != exif.end()) exif.erase(existing);
+    const auto source = find_tag(dcp, "Image", tag);
+    if(source != dcp.end()) {
+      exif.add(*source);
+      if(tag >= 52529) required = std::max(required, tag >= 52549 ? 0x01070000u : 0x01060000u);
+    }
+  }
+  if(required > target_version)
+    throw ProfileError("DCP requires a newer --dng-version: " + profile.path.u8string());
+  const auto current = (tag_number(exif, "Image", 50706, 0) << 24) |
+                       (tag_number(exif, "Image", 50706, 1) << 16) |
+                       (tag_number(exif, "Image", 50706, 2) << 8);
+  if(current < required) {
+    const uint8_t bytes[] = {1, uint8_t(required >> 16), 0, 0};
+    const Exiv2::DataValue version(bytes, sizeof(bytes), Exiv2::invalidByteOrder, Exiv2::unsignedByte);
+    exif["Exif.Image.DNGVersion"].setValue(&version);
+  }
+  const auto previous = exif.findKey(Exiv2::ExifKey(50934, "Image"));
+  if(previous != exif.end()) exif.erase(previous);
+  for(const auto key : {"Xmp.crs.CameraProfile", "Xmp.crs.CameraProfileDigest"}) {
+    const auto existing = xmp.findKey(Exiv2::XmpKey(key));
+    if(existing != xmp.end()) xmp.erase(existing);
+  }
+}
+
+void set_lens_profile(Exiv2::XmpData &xmp, const SelectedProfile &profile) {
+  Exiv2::XmpData lcp;
+  if(Exiv2::XmpParser::decode(lcp, read_profile_file(profile.path)) != 0 || lcp.empty())
+    throw ProfileError("invalid LCP metadata: " + profile.path.u8string());
+  std::string name = profile.name;
+  if(name.empty()) {
+    for(const auto &entry : lcp) {
+      if(entry.tagName() == "ProfileName" || entry.key().find(":ProfileName") != std::string::npos) {
+        name = entry.toString();
+        if(!name.empty()) break;
+      }
+    }
+  }
+  if(name.empty()) throw ProfileError("missing lens profile name: " + profile.path.u8string());
+  const auto digest = xmp.findKey(Exiv2::XmpKey("Xmp.crs.LensProfileDigest"));
+  if(digest != xmp.end()) xmp.erase(digest);
+  xmp["Xmp.crs.LensProfileEnable"] = "1";
+  xmp["Xmp.crs.LensProfileSetup"] = "Custom";
+  xmp["Xmp.crs.LensProfileName"] = name;
+  xmp["Xmp.crs.LensProfileFilename"] = profile.path.filename().u8string();
+  xmp["Xmp.crs.HasSettings"] = "True";
+}
+
 void write_metadata(const fs::path &input, const fs::path &output, const Rect &crop,
-                    bool embed, const std::string &settings) {
+                    const Options &options, const std::string &settings, const SelectedProfile &camera,
+                    const SelectedProfile &lens) {
   const std::string uuid = make_uuid();
   const std::string instance = "xmp.iid:" + uuid;
   const auto now = std::time(nullptr);
@@ -654,7 +842,7 @@ void write_metadata(const fs::path &input, const fs::path &output, const Rect &c
   auto destination = read_metadata(output);
   auto &exif = destination->exifData();
   const auto private_data = read_private_block(output);
-  if(embed) {
+  if(options.embed_original) {
     const auto payload = embed_original(input);
     const Exiv2::DataValue data(payload.data(), payload.size());
     exif["Exif.Image.OriginalRawFileName"] = input.filename().u8string();
@@ -667,6 +855,8 @@ void write_metadata(const fs::path &input, const fs::path &output, const Rect &c
     }
   }
   auto xmp = source->xmpData();
+  if(!camera.path.empty()) set_camera_profile(exif, xmp, camera, options.dng_version);
+  if(!lens.path.empty()) set_lens_profile(xmp, lens);
   xmp["Xmp.dc.format"] = "image/dng";
   xmp["Xmp.xmp.CreatorTool"] = software_agent;
   const auto document = xmp_value(xmp, "Xmp.xmpMM.DocumentID");
@@ -963,11 +1153,52 @@ Preview make_preview(const Pixels &p, int edge, int quality) {
   return result;
 }
 
-Rect transcode(const fs::path &input, const fs::path &output, const Options &o, std::string &settings) {
+Rect transcode(const fs::path &input, const fs::path &output, const Options &o, std::string &settings,
+               const std::optional<ProfileIndex> &profiles, SelectedProfile &camera, SelectedProfile &lens) {
   LibRaw raw;
   check_raw(raw.open_file(input.c_str()), "opening input");
   auto source = read_metadata(input);
   const auto &exif = source->exifData();
+  const auto &d = raw.imgdata;
+  const auto camera_name = [&](uint16_t tag, const char *fallback) {
+    const auto value = find_tag(exif, "Image", tag);
+    return value != exif.end() && value->count() ? value->toString() : std::string(fallback);
+  };
+  const auto make = camera_name(271, d.idata.make);
+  const auto camera_model = camera_name(272, d.idata.model);
+  const std::string model = make.empty() && camera_model.empty() ? "Unknown camera" : make + " " + camera_model;
+  if(profiles || !o.camera_profile.empty() || !o.lens_profile.empty()) {
+    const auto embedded_model = camera_name(50708, "");
+    const auto normalized_model = lower(std::string(d.idata.normalized_make) + " " + d.idata.normalized_model);
+    const auto matches_camera = [&](const picojson::value &entry) {
+      const auto target = lower(profile_field<std::string>(entry, "camera"));
+      return !target.empty() && (target == lower(model) || target == lower(embedded_model) ||
+                                 target == normalized_model);
+    };
+    camera = select_profile(profiles, false, o.camera_profile, model, matches_camera);
+    if(!camera.path.empty() && o.dng_version < dngVersion_1_4_0_0)
+      throw ProfileError("camera profiles require --dng-version 1.4 or newer");
+    const auto lens_tag = exif.findKey(Exiv2::ExifKey("Exif.Photo.LensModel"));
+    std::string lens_name = lens_tag == exif.end() ? "" : lens_tag->toString();
+    if(lens_name.empty()) lens_name = d.lens.Lens;
+    if(lens_name.empty()) {
+      const auto tag = Exiv2::lensName(exif);
+      if(tag != exif.end()) lens_name = tag->print(&exif);
+    }
+    const auto matches_lens = [&](const picojson::value &entry) {
+      const auto &matches = profile_field<picojson::array>(entry, "matches");
+      return std::any_of(matches.begin(), matches.end(), [&](const auto &match) {
+        const auto m = lower(profile_field<std::string>(match, "make"));
+        const auto body = lower(profile_field<std::string>(match, "model"));
+        const auto target = lower(profile_field<std::string>(match, "lens"));
+        return profile_field<bool>(match, "raw") && !target.empty() && target == lower(lens_name) &&
+               (m.empty() || m == lower(make) || m == lower(d.idata.normalized_make)) &&
+               (body.empty() || body == lower(camera_model) || body == lower(d.idata.normalized_model));
+      });
+    };
+    lens = select_profile(profiles, true, o.lens_profile,
+                          lens_name.empty() ? model + " (unknown lens)" : model + " / " + lens_name, matches_lens);
+  }
   const bool dng = raw.imgdata.idata.dng_version != 0;
   const auto group = dng ? raw_group(exif) : "Image";
   const auto has_opcode = [&](uint16_t tag) {
@@ -1002,14 +1233,6 @@ Rect transcode(const fs::path &input, const fs::path &output, const Options &o, 
 
   crop_pixels(pixels, o);
   auto &m = pixels.metadata;
-  const auto &d = raw.imgdata;
-  const auto camera_name = [&](uint16_t tag, const char *fallback) {
-    const auto value = find_tag(exif, "Image", tag);
-    return value != exif.end() && value->count() ? value->toString() : std::string(fallback);
-  };
-  const auto make = camera_name(271, d.idata.make);
-  const auto camera_model = camera_name(272, d.idata.model);
-  const std::string model = make.empty() && camera_model.empty() ? "Unknown camera" : make + " " + camera_model;
   auto original = input.filename().u8string();
   const auto original_tag = find_tag(exif, "Image", 50827);
   if(dng && !o.embed_original && original_tag != exif.end()) original = original_tag->toString();
@@ -1072,7 +1295,8 @@ Rect transcode(const fs::path &input, const fs::path &output, const Options &o, 
           pixels.visible.bottom - pixels.active.top, pixels.visible.right - pixels.active.left};
 }
 
-void convert_one(const fs::path &input, const fs::path &output, const Options &o) {
+void convert_one(const fs::path &input, const fs::path &output, const Options &o,
+                 const std::optional<ProfileIndex> &profiles) {
   if(fs::exists(output) && !o.overwrite) fail("output exists (use --overwrite): " + output.u8string());
   const fs::path parent = fs::absolute(output).parent_path();
   fs::create_directories(parent);
@@ -1088,8 +1312,9 @@ void convert_one(const fs::path &input, const fs::path &output, const Options &o
   try {
     const fs::path partial = fs::path(directory) / "output.dng";
     std::string settings;
-    const Rect crop = transcode(input, partial, o, settings);
-    write_metadata(input, partial, crop, o.embed_original, settings);
+    SelectedProfile camera, lens;
+    const Rect crop = transcode(input, partial, o, settings, profiles, camera, lens);
+    write_metadata(input, partial, crop, o, settings, camera, lens);
     if(fs::exists(output) && !o.overwrite) fail("output exists (use --overwrite): " + output.u8string());
     fs::rename(partial, output);
   } catch(...) {
@@ -1135,6 +1360,7 @@ int main(int argc, char **argv) {
     }
     if(options.inputs.empty()) { usage(std::cerr); return 2; }
     const auto inputs = collect_inputs(options);
+    const auto profiles = options.analyze ? std::optional<ProfileIndex>{} : read_profiles(options);
     int failures = 0;
     for(const auto &input : inputs) {
       try {
@@ -1147,8 +1373,11 @@ int main(int argc, char **argv) {
         output += ".dng";
         if(fs::exists(output) && fs::equivalent(input, output))
           fail("input and output are the same file; use -o");
-        convert_one(input, output, options);
+        convert_one(input, output, options, profiles);
         std::cout << std::quoted(input.u8string()) << " -> " << std::quoted(output.u8string()) << '\n';
+      } catch(const ProfileError &e) {
+        std::cerr << "raw2dng: " << std::quoted(input.u8string()) << ": " << e.what() << '\n';
+        return 1;
       } catch(const std::exception &e) {
         std::cerr << "raw2dng: " << std::quoted(input.u8string()) << ": " << e.what() << '\n';
         ++failures;

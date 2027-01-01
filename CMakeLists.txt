@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.18)
 
-project(raw2dng VERSION 0.2.0 LANGUAGES C CXX)
+project(raw2dng VERSION 0.3.0 LANGUAGES C CXX)
 
 option(RAW2DNG_PORTABLE_LINUX "Link third-party Linux libraries statically" OFF)
 if(RAW2DNG_PORTABLE_LINUX)
@@ -84,6 +84,7 @@ add_custom_target(raw2dng_build_info
 add_executable(raw2dng src/raw2dng.cpp)
 add_dependencies(raw2dng raw2dng_build_info)
 target_include_directories(raw2dng PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_include_directories(raw2dng SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/external/picojson")
 target_compile_definitions(raw2dng PRIVATE
   RAW2DNG_VERSION="${PROJECT_VERSION}"
   RAW2DNG_BUILD="${CMAKE_SYSTEM_NAME} ${CMAKE_SYSTEM_PROCESSOR} $<CONFIG>"
@@ -121,3 +122,6 @@ if(MINGW)
 endif()
 
 install(TARGETS raw2dng RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES scripts/build_profile_index.py DESTINATION ${CMAKE_INSTALL_DATADIR}/raw2dng)
+install(FILES external/picojson/LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/raw2dng
+  RENAME PicoJSON.txt)
