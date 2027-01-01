@@ -70,6 +70,7 @@ struct CropSpec {
 struct Options {
   Compression compression = Compression::lossless;
   std::uint32_t dng_version = dngVersion_1_7_1_0;
+  int bits_per_sample = -1; // Unspecified retains the encoder default. Zero requests auto.
   int quality = 90;
   bool distance_set = false;
   fs::path output_dir;
@@ -129,6 +130,7 @@ void usage(std::ostream &out) {
     "                            lossy-linear (1.4+)\n"
     "                            also: lossless-jpeg, lossless-jxl\n"
     "      --quality N           lossy quality, 1..100 (default: 90)\n"
+    "      --bits-per-sample N   auto, 10, 12, 14, or 16\n"
     "      --distance N          override lossy JXL quality with distance, 0.01..25\n"
     "      --effort N            JXL effort, 1..9 (default: 7)\n"
     "      --preview-size N      preview edge scale, 0..100 percent (default: 50)\n"
@@ -238,6 +240,16 @@ Options parse_options(int argc, char **argv) {
       else if(value == "1.4") o.dng_version = dngVersion_1_4_0_0;
       else if(value == "1.7.1") o.dng_version = dngVersion_1_7_1_0;
       else fail("DNG version must be 1.1, 1.4, or 1.7.1");
+      continue;
+    }
+    if(arg == "--bits-per-sample") {
+#ifndef DNGIO_EXPORT_SAMPLE_DEPTH
+      fail("--bits-per-sample requires a libdngio build with sample depth selection");
+#endif
+      const auto value = lower(require_value(i, argc, argv, arg));
+      if(value == "auto") o.bits_per_sample = 0;
+      else if(value == "10" || value == "12" || value == "14" || value == "16") o.bits_per_sample = std::stoi(value);
+      else fail("bits per sample must be auto, 10, 12, 14, or 16");
       continue;
     }
     if(arg == "--quality") {
@@ -1572,6 +1584,47 @@ Rect transcode(const fs::path &input, const fs::path &output, const Options &o, 
   options.jpeg_quality = o.quality;
   options.source_metadata = metadata;
   options.preserve_raw_layout = dng && !o.physical_crop && !cropped_from_metadata && !opcodes && pixels.channels == 1;
+#ifdef DNGIO_EXPORT_SAMPLE_DEPTH
+  if(o.bits_per_sample >= 0) {
+    const unsigned source_bits = dng ? tag_number(exif, group, 258) : d.color.raw_bps;
+    const bool linear = pixels.channels == 3 || o.compression == Compression::lossy_linear;
+    const bool baseline_jpeg = options.compression == DNGIO_DNG_JPEG_LOSSY_LINEAR;
+    const bool automatic = o.bits_per_sample == 0;
+    if(baseline_jpeg && !automatic) fail("lossy JPEG LinearRaw requires 8 bits per sample; use auto or DNG 1.7.1");
+    unsigned max_code = 65535;
+    if(!linear) max_code = std::max<unsigned>(m.white_level, *std::max_element(pixels.data.begin(), pixels.data.end()));
+    unsigned depth = automatic ? 16 : o.bits_per_sample;
+    std::string reason;
+    if(baseline_jpeg) {
+      depth = 8;
+      reason = "lossy JPEG LinearRaw requires 8 bits";
+    } else if(automatic && linear) {
+      reason = "auto kept full LinearRaw precision";
+    } else if(automatic) {
+      if(source_bits == 10 || source_bits == 12 || source_bits == 14 || source_bits == 16) {
+        if(max_code < (1u << source_bits)) {
+          depth = source_bits;
+          reason = "auto kept source depth without bit-depth rounding";
+        } else reason = "auto kept 16 bits to preserve the sample values and levels";
+      } else reason = "auto kept 16 bits because the source depth is unavailable or unsupported";
+    } else reason = linear && depth < 16 ? "requested reduction, LinearRaw samples rounded" :
+                    "requested depth without bit-depth rounding";
+
+    const auto target_max = (1u << depth) - 1;
+    if(!linear && max_code > target_max) {
+      const auto reduce = [&](uint16_t value) { return uint16_t((uint32_t(value) * target_max + max_code/2) / max_code); };
+      std::transform(pixels.data.begin(), pixels.data.end(), pixels.data.begin(), reduce);
+      std::transform(std::begin(m.black_level), std::end(m.black_level), std::begin(m.black_level), reduce);
+      m.white_level = reduce(m.white_level);
+      options.preserve_raw_layout = false;
+      reason = "requested reduction, mosaic samples and levels rounded";
+    }
+    options.bits_per_sample = depth;
+    output_report += "\n  Bit depth: " + std::to_string(depth) + " bits per sample (" + reason + ')';
+    if(source_bits >= 8 && source_bits <= 32)
+      output_report += ", source " + std::to_string(source_bits) + " bits";
+  }
+#endif
   Preview thumbnail, preview;
   if(o.preview_size) {
     const int edge = std::max(1, (std::max(pixels.active.width(), pixels.active.height()) * o.preview_size + 50) / 100);

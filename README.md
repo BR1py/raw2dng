@@ -358,6 +358,23 @@ corrections or a layout that libdngio cannot decode, the converter reports
 an error. A lossless rewrite of a lossy input preserves the samples available
 after decoding. Use `--analyze` to check the output compression.
 
+**The default is 16 bits per sample when `--bits-per-sample` is omitted.**
+DNG 1.4 lossy JPEG LinearRaw always uses 8 bits.
+
+Use `--bits-per-sample auto` to keep the recorded capture depth when the
+mosaic samples and levels fit exactly at 10, 12, 14, or 16 bits. Auto uses
+16 bits for LinearRaw or when a lower depth cannot preserve the values.
+You can also select `10`, `12`, `14`, or `16` explicitly. A lower explicit
+depth can round sample values even with lossless compression. The terminal
+reports the depth written and whether the samples were rounded. DNG 1.4
+lossy JPEG LinearRaw accepts `auto`. The option requires a libdngio build
+with sample depth selection.
+
+For supported camera DNGs with a Bayer mosaic and Stage 3 corrections, such
+as the 14-bit Leica Q3 DNG, raw2dng applies the corrections after demosaicing
+and writes corrected LinearRaw RGB. Use a lossless compression mode or
+`lossy-linear` for these files.
+
 raw2dng uses statically linked Exiv2 to copy capture EXIF, GPS, XMP and
 MakerNotes it can decode and write. For Sony
 ARW files it can store MakerNotes and encrypted SR2 data in DNGPrivateData.
