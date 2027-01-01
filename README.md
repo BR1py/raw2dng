@@ -195,14 +195,22 @@ existing files are not replaced unless `--overwrite` is supplied.
 
 ## Camera and lens profiles
 
-Use the standalone Python builder to index a directory of DCP and LCP files.
+The profile helpers require Python 3. Use the index builder to scan a directory
+of DCP and LCP files.
 The SQLite database stores references to the original files. Keep those files
 available to raw2dng.
 
 ```sh
-python3 scripts/build_profile_index.py /path/to/profiles -o profiles.sqlite
-python3 scripts/build_profile_index.py /path/to/more-profiles --append -o profiles.sqlite
+./helpers/build_profile_index.sh /path/to/profiles -o profiles.sqlite
+./helpers/build_profile_index.sh /path/to/more-profiles --append -o profiles.sqlite
 raw2dng --profiles profiles.sqlite photo.ARW
+```
+
+To extract profiles from a local Adobe DNG Converter Windows installer, put
+`innoextract` on your `PATH` and run the extractor. It also builds the index.
+
+```sh
+./helpers/extract-adobe-profiles.sh /path/to/installer.exe ./profiles
 ```
 
 Paths are relative to the database by default. Use `--absolute-paths` to store

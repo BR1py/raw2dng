@@ -33,7 +33,9 @@ with ZipFile(output.with_suffix('.part'), 'w', ZIP_DEFLATED) as package:
 
 
     for name in ('README.md', 'COPYING', 'BUILD.md', 'LICENSING.md',
-                 'scripts/ucrt64.sha256', 'scripts/build_profile_index.py'):
+                 'scripts/ucrt64.sha256', 'helpers/build_profile_index.py',
+                 'helpers/build_profile_index.sh', 'helpers/extract-adobe-profiles.py',
+                 'helpers/extract-adobe-profiles.sh'):
         package.write(root / name, name)
     package.write(libdngio / 'LICENSE', 'licenses/libdngio.txt')
     for name in ('COPYRIGHT', 'LICENSE.LGPL', 'LICENSE.CDDL'):

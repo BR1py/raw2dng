@@ -30,7 +30,7 @@ def read_index(path):
         return profiles, lenses
 
 
-builder = Path(__file__).resolve().parents[1] / "scripts/build_profile_index.py"
+builder = Path(__file__).resolve().parents[1] / "helpers/build_profile_index.py"
 with TemporaryDirectory() as directory:
     root = Path(directory)
     profiles = root / "manual profiles"

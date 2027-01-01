@@ -122,4 +122,7 @@ if(MINGW)
 endif()
 
 install(TARGETS raw2dng RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(FILES scripts/build_profile_index.py DESTINATION ${CMAKE_INSTALL_DATADIR}/raw2dng)
+install(FILES helpers/build_profile_index.py helpers/extract-adobe-profiles.py
+  DESTINATION ${CMAKE_INSTALL_DATADIR}/raw2dng/helpers)
+install(PROGRAMS helpers/build_profile_index.sh helpers/extract-adobe-profiles.sh
+  DESTINATION ${CMAKE_INSTALL_DATADIR}/raw2dng/helpers)
