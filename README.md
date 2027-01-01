@@ -174,7 +174,6 @@ of these forms.
 | Independent margins `L,T,R,B` in percent | `--crop-margins-pct` | `--physical-crop-margins-pct` |
 | Rectangle `X1,Y1,X2,Y2` in pixels | `--crop-rect-px` | `--physical-crop-rect-px` |
 | Rectangle `X1,Y1,X2,Y2` in percent | `--crop-rect-pct` | `--physical-crop-rect-pct` |
-
 | Crop recorded by the camera | — | `--physical-crop-meta` |
 
 `--physical-crop-meta` crops the output DNG using the framing recorded in the
@@ -257,12 +256,12 @@ the extractor already created the index.
 The builder reads profile metadata once and stores lookup keys and file paths
 in `./profiles/profiles.sqlite`. During conversion, raw2dng queries SQLite for
 matching camera and lens records. It opens only the selected profiles, saving
-the time needed to scan the folders and parse each profile for every lookup.
+heavily the time needed to scan the folders and parse each profile for every lookup.
 
 Paths are relative to the database by default, so you can move the database
 and its profile folders together. Use `--absolute-paths` to reference files at
 fixed locations. Add another source folder with `--append`. Rebuild the index
-after removing or replacing profile files, or when migrating from a JSON index.
+after removing or replacing profile files.
 
 ```sh
 ./helpers/build_profile_index.sh ./more-profiles --append -o ./profiles/profiles.sqlite
