@@ -245,11 +245,14 @@ after removing or replacing profile files, or when migrating from a JSON index.
 ### Select the index for conversion
 
 Pass the database with `--profiles` or set the `DNGRAW_PROFILES` environment
-variable. When both are set, `--profiles` takes precedence.
+variable. When both are set, `--profiles` takes precedence. Use
+`--profiles none` to skip profile selection entirely, including any explicit
+camera or lens profile arguments.
 
 ```sh
 raw2dng --profiles ./profiles/profiles.sqlite photo.ARW
 DNGRAW_PROFILES=./profiles/profiles.sqlite raw2dng photo.ARW
+raw2dng --profiles none photo.ARW
 ```
 
 raw2dng embeds the selected DCP in the DNG. It records the selected LCP as a
@@ -258,9 +261,10 @@ to apply the lens correction.
 
 ### Resolve profile conflicts
 
-If an indexed profile type has no match or multiple matches, raw2dng stops
-and lists any candidates it found. Different styles or revisions for the same
-camera can produce multiple matches.
+When automatic matching finds no profile, raw2dng continues without selecting
+a profile of that type. If it finds multiple matches, it stops and lists the
+candidates. Different styles or revisions for the same camera can produce
+multiple matches.
 
 Use `-cp` or `--camera_profile` to select a DCP and `-lp` or
 `--lens-profile` to select an LCP. An exact name in the index works when it
@@ -268,13 +272,17 @@ identifies one entry. Use a file path when names are duplicated or when you
 want a profile outside the index. An explicit path bypasses camera or lens
 matching for that profile type. The other type still uses automatic matching
 when an index is configured. The selected DCP must permit embedding and the
-target DNG version must be 1.4 or newer.
+target DNG version must be 1.4 or newer. An explicit profile path or name
+that cannot be resolved produces an error.
 
 ```sh
 raw2dng --profiles ./profiles/profiles.sqlite \
   --camera_profile "/path/to/Camera Standard.dcp" \
   --lens-profile "/path/to/Lens Profile.lcp" photo.ARW
 ```
+
+Use `-cp none` to disable camera profile selection or `-lp none` to disable
+lens profile selection. Automatic matching can still select the other type.
 
 ## RAW data and metadata
 

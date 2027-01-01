@@ -24,7 +24,7 @@ grep -Fq 'Exposure time (s): 1/160' <<<"$report"
 grep -Fq 'ISO: 100' <<<"$report"
 grep -Eq '.+ raw2dng .+ JXL distance=1.45 quality=85' <<<"$report"
 
-"$bin" -o "$tmp" --preview-size 0 "$fixtures/TEST5.ORF"
+DNGRAW_PROFILES="$tmp/unavailable.sqlite" "$bin" --profiles none -o "$tmp" --preview-size 0 "$fixtures/TEST5.ORF"
 report=$("$bin" --analyze "$tmp/TEST5.dng")
 grep -Fq 'Image: CFA mosaic 2x2' <<<"$report"
 grep -Fq 'JPEG XL lossless' <<<"$report"

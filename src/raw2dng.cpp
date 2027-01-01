@@ -88,6 +88,8 @@ struct Options {
   std::optional<fs::path> profiles;
   std::string camera_profile, lens_profile;
   std::vector<fs::path> inputs;
+
+  bool profiles_disabled() const { return profiles == fs::path("none"); }
 };
 
 std::string lower(std::string value) {
@@ -141,8 +143,9 @@ void usage(std::ostream &out) {
     "      --crop-extension N    restore 0..99 percent of excluded physical margins\n"
     "      --embed-original      embed the complete source file for exact recovery\n"
     "      --profiles FILE       SQLite profile index (default: DNGRAW_PROFILES)\n"
-    "  -cp, --camera_profile PROFILE  DCP path or exact name in the index\n"
-    "  -lp, --lens-profile PROFILE    LCP path or exact name in the index\n"
+    "                            use none to disable profile selection\n"
+    "  -cp, --camera_profile PROFILE  DCP path, exact index name, or none\n"
+    "  -lp, --lens-profile PROFILE    LCP path, exact index name, or none\n"
     "                                 writes a Camera Raw reference to an installed profile\n"
     "  -r, --recursive           recursively scan directory inputs\n"
     "  -f, --overwrite           replace existing outputs\n"
@@ -675,6 +678,7 @@ ProfileQuery profile_query(sqlite3 *db, const char *sql) {
 }
 
 std::optional<ProfileIndex> read_profiles(const Options &options) {
+  if(options.profiles_disabled() || (options.camera_profile == "none" && options.lens_profile == "none")) return {};
   auto path = options.profiles;
   if(!path) {
 #ifdef _WIN32
@@ -712,6 +716,7 @@ struct SelectedProfile {
 SelectedProfile select_profile(const std::optional<ProfileIndex> &index, bool lens,
                                const std::string &override_value, const std::string &description,
                                const char *sql, std::initializer_list<std::string> keys) {
+  if(override_value == "none") return {};
   const auto option = lens ? "--lens-profile" : "--camera_profile";
   const auto suffix = lens ? ".lcp" : ".dcp";
   if(!override_value.empty()) {
@@ -751,6 +756,7 @@ SelectedProfile select_profile(const std::optional<ProfileIndex> &index, bool le
     if(result != SQLITE_DONE)
       throw ProfileError(std::string("cannot query SQLite profile index: ") + sqlite3_errmsg(db));
   }
+  if(candidates.empty() && override_value.empty()) return {};
   const auto subject = override_value.empty() ? description : override_value;
   if(candidates.size() == 1) {
     if(!fs::is_regular_file(candidates.front().path) ||
@@ -1196,7 +1202,7 @@ Rect transcode(const fs::path &input, const fs::path &output, const Options &o, 
   const auto make = camera_name(271, d.idata.make);
   const auto camera_model = camera_name(272, d.idata.model);
   const std::string model = make.empty() && camera_model.empty() ? "Unknown camera" : make + " " + camera_model;
-  if(profiles || !o.camera_profile.empty() || !o.lens_profile.empty()) {
+  if(!o.profiles_disabled() && (profiles || !o.camera_profile.empty() || !o.lens_profile.empty())) {
     const auto embedded_model = camera_name(50708, "");
     const auto normalized_model = std::string(d.idata.normalized_make) + " " + d.idata.normalized_model;
     camera = select_profile(profiles, false, o.camera_profile, model,
