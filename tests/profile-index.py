@@ -10,8 +10,8 @@ import sys
 from tempfile import TemporaryDirectory
 
 
-def write_dcp(path, name):
-    model = b"Nikon D600\0"
+def write_dcp(path, name, camera="Nikon D600"):
+    model = camera.encode() + b"\0"
     profile = name.encode() + b"\0"
     path.write_bytes(
         struct.pack("<4sIH", b"IIRC", 8, 2)
@@ -30,6 +30,7 @@ def write_template(path):
         (50706, 1, 4, b"\x01\x04\x00\x00"),
         (50708, 2, 11, b"Nikon Z 70\0"),
         (50721, 10, 9, struct.pack("<18i", 1, 1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1, 1)),
+        (50936, 1, 15, b"Adobe Standard\0"),
     ]
     payload_start = 8 + 2 + len(fields) * 12 + 4
     directory, payload = bytearray(), bytearray()
@@ -48,14 +49,20 @@ def read_index(path):
         return profiles, lenses
 
 
+def adobe_standards(path):
+    with closing(sqlite3.connect(path)) as db:
+        return db.execute("SELECT name FROM profiles WHERE is_adobe_standard=1 ORDER BY name").fetchall()
+
+
 builder = Path(__file__).resolve().parents[1] / "helpers/build_profile_index.py"
 with TemporaryDirectory() as directory:
     root = Path(directory)
     profiles = root / "manual profiles"
     profiles.mkdir()
-    write_dcp(profiles / "standard.dcp", "Camera Standard")
-    write_dcp(profiles / "revision.dcp", "Camera Standard v2")
-    write_dcp(profiles / "style.dcp", "Camera Cinelike V2")
+    write_dcp(profiles / "adobe.dcp", "Adobe Standard")
+    write_dcp(profiles / "Adobe Standard.dcp", "Camera Standard")
+    write_dcp(profiles / "sony.dcp", "Camera PT", "Sony ILCE-7RM5")
+    (profiles / "adobe.dcp.match.json").write_text("ignored", encoding="utf-8")
     templates = profiles / "DNGTemplates"
     templates.mkdir()
     write_template(templates / "Z70.DNG")
@@ -77,7 +84,8 @@ with TemporaryDirectory() as directory:
         subprocess.run([sys.executable, builder, profiles, "-o", index, mode], check=True)
         data, aliases = read_index(index)
         cameras = {name: version for kind, _, name, version in data if kind == "camera"}
-        assert cameras == {"Camera Standard": None, "Camera Standard v2": 2, "Camera Cinelike V2": None, "Z70": None}
+        assert cameras == {"Adobe Standard": None, "Camera Standard": None, "Camera PT": None, "Z70": None}
+        assert adobe_standards(index) == [("Adobe Standard",), ("Z70",)]
         with closing(sqlite3.connect(index)) as db:
             assert db.execute("SELECT camera FROM profiles WHERE name='Z70'").fetchone() == (
                 "NIKON CORPORATION NIKON Z70",)
@@ -91,20 +99,39 @@ with TemporaryDirectory() as directory:
 
     extras = root / "extra profiles"
     extras.mkdir()
-    write_dcp(extras / "another.dcp", "Camera Standard")
+    write_dcp(extras / "another.dcp", "Adobe Standard", "Canon EOS R5")
     (extras / "another.lcp").write_bytes((profiles / "lens.LCP").read_bytes())
     append = [sys.executable, builder, extras, "-o", index, "--append"]
     subprocess.run(append, check=True)
     merged, merged_aliases = read_index(index)
     assert merged[:-2] == data
     assert merged[-2:] == [
-        ("camera", "extra profiles/another.dcp", "Camera Standard", None),
+        ("camera", "extra profiles/another.dcp", "Adobe Standard", None),
         ("lens", "extra profiles/another.lcp", "Test lens", None),
     ]
     assert merged_aliases == aliases * 2
 
     subprocess.run([*append, "--absolute-paths"], check=True)
     assert read_index(index) == (merged, merged_aliases)
+
+    for old_version in (1, 2, 3):
+        legacy = root / f"legacy-{old_version}.sqlite"
+        legacy.write_bytes(index.read_bytes())
+        with closing(sqlite3.connect(legacy)) as db, db:
+            if old_version < 3:
+                db.execute("ALTER TABLE profiles DROP COLUMN is_adobe_standard")
+            if old_version >= 2:
+                db.execute("CREATE TABLE camera_matches (profile INTEGER REFERENCES profiles(id), tag TEXT)")
+            if old_version >= 2:
+                db.execute("INSERT INTO camera_matches SELECT id, 'Exif.Sony2.CreativeStyle' "
+                           "FROM profiles WHERE name='Camera PT'")
+            db.execute(f"PRAGMA user_version={old_version}")
+        subprocess.run([sys.executable, builder, extras, "-o", legacy, "--append"], check=True)
+        assert adobe_standards(legacy) == [("Adobe Standard",), ("Adobe Standard",), ("Z70",)]
+        migrated, migrated_aliases = read_index(legacy)
+        assert migrated == merged and migrated_aliases == merged_aliases
+        with closing(sqlite3.connect(legacy)) as db:
+            assert db.execute("SELECT name FROM sqlite_master WHERE name='camera_matches'").fetchone() is None
 
     template = templates / "Z70.DNG"
     before = template.read_bytes()
@@ -120,7 +147,7 @@ with TemporaryDirectory() as directory:
     lock.rmdir()
 
     with closing(sqlite3.connect(index)) as db:
-        db.execute("PRAGMA user_version=2")
+        db.execute("PRAGMA user_version=5")
     before = index.read_bytes()
     result = subprocess.run(append, capture_output=True, text=True)
     assert result.returncode == 1 and "unsupported SQLite profile index" in result.stderr

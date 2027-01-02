@@ -65,6 +65,15 @@ if command -v exiftool >/dev/null; then
   "$bin" --profiles none --preview-size 0 --effort 1 -o "$tmp" "$fixtures/TEST2_lossy_dng_converter.dng"
   [[ $(exiftool -q -q -n -s3 -IFD0:BaselineExposure "$tmp/TEST2_lossy_dng_converter.dng") == 0.35 ]]
 
+  if command -v python3 >/dev/null; then
+    mkdir -p "$tmp/profile-lookup/DNGTemplates" "$tmp/profile-output"
+    cp "$fixtures/TEST6.dng" "$tmp/profile-lookup/DNGTemplates/sony-style.dng"
+    python3 "$root/helpers/build_profile_index.py" "$tmp/profile-lookup"
+    "$bin" --profiles "$tmp/profile-lookup/profiles.sqlite" -cp sony-style --preview-size 0 \
+      --crop-margin-px 12,12 --effort 1 -o "$tmp/profile-output" "$fixtures/TEST1.ARW"
+    [[ $(exiftool -q -q -s3 -IFD0:ProfileName "$tmp/profile-output/TEST1.dng") == Embedded ]]
+  fi
+
   exiftool -q -q -s3 -HistoryParameters "$tmp/TEST6.dng" |
     grep -F 'JXL distance=1.45 quality=85'
   [[ $(exiftool -q -q -s3 -SonyModelID "$tmp/TEST1.dng") == ILCE-7RM5 ]]

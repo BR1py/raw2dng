@@ -257,8 +257,8 @@ To use a DNG from Adobe DNG Converter as a camera template, place it in
 `./profiles/DNGTemplates/` alongside the `CameraProfiles/` and `LensProfiles/`
 folders, then rebuild the index. The indexer matches templates using the
 camera make and model, or the DNG's unique camera model when those fields
-are unavailable. An indexed template uses its filename without the
-extension as its profile name.
+are unavailable. Templates qualify for automatic selection when their
+embedded primary profile is named `Adobe Standard`.
 
 The builder reads profile metadata once and stores lookup keys and file paths
 in `./profiles/profiles.sqlite`. During conversion, raw2dng queries SQLite for
@@ -269,6 +269,9 @@ Paths are relative to the database by default, so you can move the database
 and its profile folders together. Use `--absolute-paths` to reference files at
 fixed locations. Add another source folder with `--append`. Rebuild the index
 after removing or replacing profile files.
+Rebuild or append the profile folders if your existing index contains only
+Adobe Standard. This adds file references for other styles so you can select
+them explicitly.
 
 ```sh
 ./helpers/build_profile_index.sh ./more-profiles --append -o ./profiles/profiles.sqlite
@@ -287,28 +290,36 @@ DNGRAW_PROFILES=./profiles/profiles.sqlite raw2dng photo.ARW
 raw2dng --profiles none photo.ARW
 ```
 
-raw2dng embeds the selected DCP or copies the primary camera calibration from
-the selected DNG template. Only camera calibration fields come from the
-template. Lens correction uses the input file's correction data or an LCP.
+For every camera make, raw2dng automatically uses the Adobe Standard DCP or
+DNG template indexed for that model. The SQLite index marks these entries
+with `is_adobe_standard`. If no Adobe Standard matches, conversion proceeds
+without an external camera calibration. When applying a camera profile,
+raw2dng embeds its calibration and clears inherited camera look references.
+Lens correction uses the input file's correction data or an LCP.
 Adobe Camera Raw needs the referenced LCP installed to apply the correction.
 
 ### Resolve profile conflicts
 
 When automatic matching finds no profile, raw2dng continues without selecting
 a profile of that type. If it finds multiple matches, it stops and lists the
-candidates. Different styles or revisions for the same camera can produce
-multiple matches.
+candidates. For automatic camera selection, this happens when the same
+camera has multiple indexed Adobe Standard entries.
 
-Use `-cp` or `--camera_profile` to select a DCP or a DNG template. Use `-lp`
-or `--lens-profile` to select an LCP. An exact name in the index works when it
-identifies one entry. Use a file path when names are duplicated or when you
-want a profile outside the index. An explicit path bypasses camera or lens
-matching for that profile type. The other type still uses automatic matching
-when an index is configured. The selected camera profile must permit
-embedding, and the target DNG version must be 1.4 or newer. An explicit
-profile path or name that cannot be resolved produces an error.
+Use `-cp` or `--camera_profile` to select a DCP or DNG template. Pass the
+filename without its extension to look it up for the input camera. If there
+is no filename match, raw2dng checks for an exact profile name for that
+camera. When several files match, it lists their paths. Use a file path to
+choose among them, to use a profile from another camera, or to use a file
+outside the index.
+
+Use `-lp` or `--lens-profile` to select an LCP by file path or exact index
+name. The other profile type still uses automatic selection when an index is
+configured. A selected camera profile must permit embedding and requires
+DNG 1.4 or newer.
 
 ```sh
+raw2dng --profiles ./profiles/profiles.sqlite -cp "Sony ILCE-7RM5 Camera PT" photo.ARW
+
 raw2dng --profiles ./profiles/profiles.sqlite \
   --camera_profile "/path/to/Camera Standard.dcp" \
   --lens-profile "/path/to/Lens Profile.lcp" photo.ARW
@@ -316,10 +327,6 @@ raw2dng --profiles ./profiles/profiles.sqlite \
 
 Use `-cp none` to disable camera profile selection or `-lp none` to skip
 both camera-recorded lens corrections and LCP selection for camera RAW inputs.
-
-Adobe provides separate Camera Matching profiles for Sony A7R V Creative
-Looks, including `Camera ST`, `Camera PT`, and `Camera VV`. If you index
-several looks for this camera, select the desired DCP with `-cp`.
 
 ### Use lens corrections recorded by the camera
 

@@ -17,15 +17,17 @@ RDF = "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}"
 INDEX_NAME = "profiles.sqlite"
 TEMPLATE_DIRECTORY = "dngtemplates"
 APPLICATION_ID = 0x52325049
-SCHEMA_VERSION = 1
-SCHEMA = """
+SCHEMA_VERSION = 4
+STANDARD_COLUMN = "is_adobe_standard INTEGER NOT NULL DEFAULT 0 CHECK (is_adobe_standard IN (0, 1))"
+SCHEMA = f"""
 CREATE TABLE profiles (
     id INTEGER PRIMARY KEY,
     kind TEXT NOT NULL CHECK (kind IN ('camera', 'lens')),
     path TEXT NOT NULL,
     name TEXT NOT NULL,
     camera TEXT COLLATE NOCASE NOT NULL DEFAULT '',
-    version INTEGER
+    version INTEGER,
+    {STANDARD_COLUMN}
 );
 CREATE INDEX camera_match ON profiles(kind, camera);
 CREATE INDEX profile_name ON profiles(kind, name);
@@ -63,7 +65,7 @@ def camera_profile(path):
             if template and tag == 50721 and kind == 10 and size == 9:
                 offset, = struct.unpack(order + "I", data)
                 matrix = 8 <= offset <= os.fstat(file.fileno()).st_size - 72
-            if tag not in ((271, 272, 50708) if template else (50708, 50936)):
+            if tag not in ((271, 272, 50708, 50936) if template else (50708, 50936)):
                 continue
             if kind not in (1, 2, 7) or not 0 < size <= 65536:
                 continue
@@ -73,13 +75,15 @@ def camera_profile(path):
                 if len(data) != size:
                     raise ValueError(f"truncated {label} field")
             fields[tag] = data[:size].rstrip(b"\0").decode("utf-8").strip()
+    profile_name = fields.get(50936, "")
+    standard = profile_name.lower() == "adobe standard"
     if template:
         make, model = fields.get(271), fields.get(272)
         camera = f"{make} {model}" if make and model else fields.get(50708)
         if not (version and matrix and camera):
             raise ValueError("DNG template requires a camera identity and a three-channel color matrix")
-        return {"camera": camera, "name": path.stem}
-    return {"camera": fields.get(50708, ""), "name": fields.get(50936) or path.stem}
+        return {"camera": camera, "name": path.stem, "standard": standard}
+    return {"camera": fields.get(50708, ""), "name": profile_name or path.stem, "standard": standard}
 
 
 def lens_profile(path):
@@ -162,26 +166,45 @@ def write_index(profiles, output, absolute_paths=False, append=False):
 def save_profiles(db, output, cameras, lenses):
     with db:
         db.execute("BEGIN IMMEDIATE")
+        version = db.execute("PRAGMA user_version").fetchone()[0]
         if (db.execute("PRAGMA application_id").fetchone()[0] != APPLICATION_ID
-                or db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION):
+                or version not in (1, 2, 3, SCHEMA_VERSION)):
             raise ValueError(f"unsupported SQLite profile index: {output}")
+        if version < 3:
+            db.execute(f"ALTER TABLE profiles ADD COLUMN {STANDARD_COLUMN}")
+            db.execute("""UPDATE profiles SET is_adobe_standard=1
+                          WHERE kind='camera' AND lower(name)='adobe standard' AND lower(substr(path, -4))='.dcp'""")
+            for profile, path in db.execute("""SELECT id, path FROM profiles
+                                              WHERE kind='camera' AND lower(substr(path, -4))='.dng'"""):
+                try:
+                    entry = camera_profile(output.parent / path)
+                except (OSError, ValueError, struct.error):
+                    continue
+                if entry["standard"]:
+                    db.execute("UPDATE profiles SET is_adobe_standard=1 WHERE id=?", (profile,))
+        if version < SCHEMA_VERSION:
+            db.execute("DROP TABLE IF EXISTS camera_matches")
+            db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
         def path_key(path):
             return os.path.normcase(os.path.normpath(output.parent / path))
 
-        known_paths = {(kind, path_key(path)) for kind, path in db.execute("SELECT kind, path FROM profiles")}
+        known_paths = {(kind, path_key(path)): id_
+                       for kind, path, id_ in db.execute("SELECT kind, path, id FROM profiles")}
         for kind, additions in (("camera", cameras), ("lens", lenses)):
             for entry in additions:
                 key = (kind, path_key(entry["path"]))
-                if key in known_paths:
-                    continue
-                known_paths.add(key)
-                profile = db.execute("INSERT INTO profiles(kind, path, name, camera) VALUES (?, ?, ?, ?)",
-                                     (kind, entry["path"], entry["name"], entry.get("camera", ""))).lastrowid
-                db.executemany("INSERT INTO lens_matches VALUES (?, ?, ?, ?, ?)", [
-                    (profile, match["raw"], match["lens"], match["make"], match["model"])
-                    for match in entry.get("matches", [])
-                ])
+                profile = known_paths.get(key)
+                if profile is None:
+                    profile = db.execute(
+                        "INSERT INTO profiles(kind, path, name, camera, is_adobe_standard) VALUES (?, ?, ?, ?, ?)",
+                        (kind, entry["path"], entry["name"], entry.get("camera", ""), entry.get("standard", False))
+                    ).lastrowid
+                    known_paths[key] = profile
+                    db.executemany("INSERT INTO lens_matches VALUES (?, ?, ?, ?, ?)", [
+                        (profile, match["raw"], match["lens"], match["make"], match["model"])
+                        for match in entry.get("matches", [])
+                    ])
 
         aliases = {}
         for profile, *match in db.execute("SELECT profile, raw, lens, make, model FROM lens_matches"):

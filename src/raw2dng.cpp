@@ -151,7 +151,7 @@ void usage(std::ostream &out) {
     "      --embed-original      embed the complete source file for exact recovery\n"
     "      --profiles FILE       SQLite profile index (default: DNGRAW_PROFILES)\n"
     "                            use none to disable profile selection\n"
-    "  -cp, --camera_profile PROFILE  DCP or DNG template path, exact index name, or none\n"
+    "  -cp, --camera_profile PROFILE  DCP or DNG template path, indexed filename stem or name, or none\n"
     "  -lp, --lens-profile PROFILE    LCP override, exact index name, or none to disable lens correction\n"
     "                                 writes a Camera Raw reference to an installed profile\n"
     "  -r, --recursive           recursively scan directory inputs\n"
@@ -737,6 +737,7 @@ struct ProfileIndex {
   fs::path directory;
   ProfileDatabase database;
   bool cameras, lenses;
+  int schema_version;
 };
 
 ProfileQuery profile_query(sqlite3 *db, const char *sql) {
@@ -768,13 +769,14 @@ std::optional<ProfileIndex> read_profiles(const Options &options) {
     fail("cannot read SQLite profile index: " + path->u8string());
   const auto query = profile_query(db,
       "SELECT EXISTS(SELECT 1 FROM profiles WHERE kind='camera'), "
-      "EXISTS(SELECT 1 FROM profiles WHERE kind='lens') "
+      "EXISTS(SELECT 1 FROM profiles WHERE kind='lens'), user_version "
       "FROM pragma_application_id(), pragma_user_version() "
-      "WHERE application_id=0x52325049 AND user_version=1");
+      "WHERE application_id=0x52325049 AND user_version IN (1,2,3,4)");
   if(sqlite3_step(query.get()) != SQLITE_ROW)
     fail("unsupported SQLite profile index: " + path->u8string());
   return ProfileIndex{absolute.parent_path(), std::move(database),
-                      sqlite3_column_int(query.get(), 0) != 0, sqlite3_column_int(query.get(), 1) != 0};
+                      sqlite3_column_int(query.get(), 0) != 0, sqlite3_column_int(query.get(), 1) != 0,
+                      sqlite3_column_int(query.get(), 2)};
 }
 
 struct SelectedProfile {
@@ -791,45 +793,54 @@ SelectedProfile select_profile(const std::optional<ProfileIndex> &index, bool le
     const auto suffix = lower(path.extension().u8string());
     return lens ? suffix == ".lcp" : suffix == ".dcp" || suffix == ".dng";
   };
-  if(!override_value.empty()) {
-    const auto path = fs::u8path(override_value);
-    if(fs::is_regular_file(path)) {
-      if(!valid_file(path))
+  const bool automatic = override_value.empty();
+  const auto selector = fs::u8path(override_value);
+  const bool camera_name = !automatic && !lens && !selector.has_parent_path() && !selector.has_root_path();
+  if(!automatic) {
+    if(fs::is_regular_file(selector)) {
+      if(!valid_file(selector))
         throw ProfileError(std::string(option) + (lens ? " requires an LCP file" : " requires a DCP or DNG template"));
-      return {path, {}};
+      return {selector, {}};
     }
   }
-  if(override_value.empty() && (!index || !(lens ? index->lenses : index->cameras))) return {};
+  if(automatic && (!index || !(lens ? index->lenses : index->cameras))) return {};
 
   std::vector<SelectedProfile> candidates;
   if(index) {
     auto *db = index->database.get();
-    const bool automatic = override_value.empty();
-    const auto query = profile_query(db, automatic ? sql :
+    const auto query = profile_query(db, automatic ? sql : camera_name ?
+        "SELECT path, name FROM profiles WHERE kind='camera' AND camera<>'' AND camera IN (?,?,?) ORDER BY id" :
         "SELECT path, name FROM profiles WHERE kind=? AND (name=?2 OR path=?2) ORDER BY id");
     int parameter = 0;
     const auto bind = [&](const std::string &key) {
       if(sqlite3_bind_text(query.get(), ++parameter, key.c_str(), -1, SQLITE_TRANSIENT) != SQLITE_OK)
         throw ProfileError(std::string("cannot query SQLite profile index: ") + sqlite3_errmsg(db));
     };
-    if(automatic) {
+    if(automatic || camera_name) {
       for(const auto &key : keys) bind(key);
     } else {
       bind(lens ? "lens" : "camera");
       bind(override_value);
     }
+    std::vector<SelectedProfile> display_names;
     int result;
     while((result = sqlite3_step(query.get())) == SQLITE_ROW) {
       const auto path = reinterpret_cast<const char *>(sqlite3_column_text(query.get(), 0));
       const auto name = reinterpret_cast<const char *>(sqlite3_column_text(query.get(), 1));
       if(!path || !*path || !name) throw ProfileError("invalid SQLite profile index record");
-      candidates.push_back({index->directory / fs::u8path(path), name});
+      const auto profile_path = fs::u8path(path);
+      if(camera_name && profile_path.stem() != selector && profile_path.filename() != selector) {
+        if(override_value == name) display_names.push_back({index->directory / profile_path, name});
+      } else {
+        candidates.push_back({index->directory / profile_path, name});
+      }
     }
     if(result != SQLITE_DONE)
       throw ProfileError(std::string("cannot query SQLite profile index: ") + sqlite3_errmsg(db));
+    if(candidates.empty()) candidates = std::move(display_names);
   }
-  if(candidates.empty() && override_value.empty()) return {};
-  const auto subject = override_value.empty() ? description : override_value;
+  if(candidates.empty() && automatic) return {};
+  const auto subject = automatic ? description : camera_name ? override_value + " on " + description : override_value;
   if(candidates.size() == 1) {
     if(!fs::is_regular_file(candidates.front().path) || !valid_file(candidates.front().path))
       throw ProfileError("missing or invalid profile file: " + candidates.front().path.u8string());
@@ -905,11 +916,16 @@ void set_camera_profile(Exiv2::ExifData &exif, Exiv2::XmpData &xmp, const Select
     const Exiv2::DataValue version(bytes, sizeof(bytes), Exiv2::invalidByteOrder, Exiv2::unsignedByte);
     exif["Exif.Image.DNGVersion"].setValue(&version);
   }
-  const auto previous = exif.findKey(Exiv2::ExifKey(50934, "Image"));
-  if(previous != exif.end()) exif.erase(previous);
-  for(const auto key : {"Xmp.crs.CameraProfile", "Xmp.crs.CameraProfileDigest"}) {
-    const auto existing = xmp.findKey(Exiv2::XmpKey(key));
-    if(existing != xmp.end()) xmp.erase(existing);
+  for(const uint16_t tag : {50933, 50934}) {
+    const auto previous = exif.findKey(Exiv2::ExifKey(tag, "Image"));
+    if(previous != exif.end()) exif.erase(previous);
+  }
+  for(auto it = xmp.begin(); it != xmp.end();) {
+    const auto key = it->key();
+    if(key == "Xmp.crs.CameraProfile" || key == "Xmp.crs.CameraProfileDigest" ||
+       key == "Xmp.crd.CameraProfile" || key == "Xmp.crd.CameraProfileDigest" ||
+       key == "Xmp.crd.LookName") it = xmp.erase(it);
+    else ++it;
   }
 }
 
@@ -1479,8 +1495,12 @@ Rect transcode(const fs::path &input, const fs::path &output, const Options &o, 
   if(!o.profiles_disabled() && (profiles || !o.camera_profile.empty() || !o.lens_profile.empty())) {
     const auto embedded_model = camera_name(50708, "");
     const auto normalized_model = std::string(d.idata.normalized_make) + " " + d.idata.normalized_model;
-    camera = select_profile(profiles, false, o.camera_profile, model,
-        "SELECT path, name FROM profiles WHERE kind='camera' AND camera<>'' AND camera IN (?,?,?) ORDER BY id",
+    const std::string camera_sql = std::string(
+        "SELECT path, name FROM profiles WHERE kind='camera' AND camera<>'' AND camera IN (?,?,?) AND ")
+        + (profiles && profiles->schema_version >= 3 ? "is_adobe_standard=1"
+           : "lower(name)='adobe standard' AND lower(substr(path, -4))='.dcp'")
+        + " ORDER BY id";
+    camera = select_profile(profiles, false, o.camera_profile, model, camera_sql.c_str(),
         {model, embedded_model, normalized_model});
     if(!camera.path.empty() && o.dng_version < dngVersion_1_4_0_0)
       throw ProfileError("camera profiles require --dng-version 1.4 or newer");
