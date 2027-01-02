@@ -228,8 +228,8 @@ copy, use, embed, or redistribute them, including in DNGs you share.
 
 ### Prepare the profile files
 
-raw2dng can read camera profiles (`.dcp`) and lens profiles (`.lcp`) from a
-local folder. The profile helpers require Python 3.
+raw2dng can read camera profiles (`.dcp`), camera templates (`.dng`), and lens
+profiles (`.lcp`) from a local folder. The profile helpers require Python 3.
 
 - If you already have the files from an Adobe installation, you can index those
   files directly. If your license permits copying them, use a separate working
@@ -253,10 +253,17 @@ the extractor already created the index.
 ./helpers/build_profile_index.sh ./profiles
 ```
 
+To use a DNG from Adobe DNG Converter as a camera template, place it in
+`./profiles/DNGTemplates/` alongside the `CameraProfiles/` and `LensProfiles/`
+folders, then rebuild the index. The indexer matches templates using the
+camera make and model, or the DNG's unique camera model when those fields
+are unavailable. An indexed template uses its filename without the
+extension as its profile name.
+
 The builder reads profile metadata once and stores lookup keys and file paths
 in `./profiles/profiles.sqlite`. During conversion, raw2dng queries SQLite for
-matching camera and lens records. It opens only the selected profiles, saving
-heavily the time needed to scan the folders and parse each profile for every lookup.
+matching camera and lens records and opens only the selected profile files.
+The index avoids scanning folders and parsing every profile on each run.
 
 Paths are relative to the database by default, so you can move the database
 and its profile folders together. Use `--absolute-paths` to reference files at
@@ -280,9 +287,10 @@ DNGRAW_PROFILES=./profiles/profiles.sqlite raw2dng photo.ARW
 raw2dng --profiles none photo.ARW
 ```
 
-raw2dng embeds the selected DCP in the DNG. It records the selected LCP as a
-Camera Raw XMP reference. Adobe Camera Raw needs the referenced LCP installed
-to apply the lens correction.
+raw2dng embeds the selected DCP or copies the primary camera calibration from
+the selected DNG template. Only camera calibration fields come from the
+template. Lens correction uses the input file's correction data or an LCP.
+Adobe Camera Raw needs the referenced LCP installed to apply the correction.
 
 ### Resolve profile conflicts
 
@@ -291,14 +299,14 @@ a profile of that type. If it finds multiple matches, it stops and lists the
 candidates. Different styles or revisions for the same camera can produce
 multiple matches.
 
-Use `-cp` or `--camera_profile` to select a DCP and `-lp` or
-`--lens-profile` to select an LCP. An exact name in the index works when it
+Use `-cp` or `--camera_profile` to select a DCP or a DNG template. Use `-lp`
+or `--lens-profile` to select an LCP. An exact name in the index works when it
 identifies one entry. Use a file path when names are duplicated or when you
 want a profile outside the index. An explicit path bypasses camera or lens
 matching for that profile type. The other type still uses automatic matching
-when an index is configured. The selected DCP must permit embedding and the
-target DNG version must be 1.4 or newer. An explicit profile path or name
-that cannot be resolved produces an error.
+when an index is configured. The selected camera profile must permit
+embedding, and the target DNG version must be 1.4 or newer. An explicit
+profile path or name that cannot be resolved produces an error.
 
 ```sh
 raw2dng --profiles ./profiles/profiles.sqlite \
@@ -308,6 +316,10 @@ raw2dng --profiles ./profiles/profiles.sqlite \
 
 Use `-cp none` to disable camera profile selection or `-lp none` to skip
 both camera-recorded lens corrections and LCP selection for camera RAW inputs.
+
+Adobe provides separate Camera Matching profiles for Sony A7R V Creative
+Looks, including `Camera ST`, `Camera PT`, and `Camera VV`. If you index
+several looks for this camera, select the desired DCP with `-cp`.
 
 ### Use lens corrections recorded by the camera
 

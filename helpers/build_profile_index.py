@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Index DCP and LCP files in a profile directory for raw2dng."""
+"""Index DCP, LCP, and DNG camera template files for raw2dng."""
 
 import argparse
 from contextlib import closing
@@ -15,6 +15,7 @@ import xml.etree.ElementTree as ET
 LENS_NS = "{http://ns.adobe.com/photoshop/1.0/camera-profile}"
 RDF = "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}"
 INDEX_NAME = "profiles.sqlite"
+TEMPLATE_DIRECTORY = "dngtemplates"
 APPLICATION_ID = 0x52325049
 SCHEMA_VERSION = 1
 SCHEMA = """
@@ -41,26 +42,43 @@ CREATE INDEX lens_match ON lens_matches(raw, lens, make, model, profile);
 
 
 def camera_profile(path):
+    template = path.suffix.lower() == ".dng"
+    formats = (b"II*\0", b"MM\0*") if template else (b"IIRC", b"MMCR")
+    label = "DNG template" if template else "DCP"
     with path.open("rb") as file:
         magic = file.read(4)
-        if magic not in (b"IIRC", b"MMCR"):
-            raise ValueError(f"invalid DCP header: {path}")
-        order = "<" if magic == b"IIRC" else ">"
+        if magic not in formats:
+            raise ValueError(f"invalid {label} header")
+        order = "<" if magic.startswith(b"II") else ">"
         file.seek(struct.unpack(order + "I", file.read(4))[0])
         count = struct.unpack(order + "H", file.read(2))[0]
         fields = {}
         directory = file.read(count * 12)
         if len(directory) != count * 12:
-            raise ValueError(f"truncated DCP directory: {path}")
+            raise ValueError(f"truncated {label} directory")
+        version = matrix = False
         for tag, kind, size, data in struct.iter_unpack(order + "HHI4s", directory):
-            if tag not in (50708, 50936) or kind not in (1, 2, 7) or not 0 < size <= 65536:
+            if template and tag == 50706:
+                version = kind == 1 and size == 4 and data[0] == 1
+            if template and tag == 50721 and kind == 10 and size == 9:
+                offset, = struct.unpack(order + "I", data)
+                matrix = 8 <= offset <= os.fstat(file.fileno()).st_size - 72
+            if tag not in ((271, 272, 50708) if template else (50708, 50936)):
+                continue
+            if kind not in (1, 2, 7) or not 0 < size <= 65536:
                 continue
             if size > 4:
                 file.seek(struct.unpack(order + "I", data)[0])
                 data = file.read(size)
                 if len(data) != size:
-                    raise ValueError(f"truncated DCP field: {path}")
+                    raise ValueError(f"truncated {label} field")
             fields[tag] = data[:size].rstrip(b"\0").decode("utf-8").strip()
+    if template:
+        make, model = fields.get(271), fields.get(272)
+        camera = f"{make} {model}" if make and model else fields.get(50708)
+        if not (version and matrix and camera):
+            raise ValueError("DNG template requires a camera identity and a three-channel color matrix")
+        return {"camera": camera, "name": path.stem}
     return {"camera": fields.get(50708, ""), "name": fields.get(50936) or path.stem}
 
 
@@ -95,23 +113,26 @@ def write_index(profiles, output, absolute_paths=False, append=False):
     if not profiles.is_dir():
         raise ValueError(f"profile directory does not exist: {profiles}")
     output = output.absolute()
-    if output.suffix.lower() in (".dcp", ".lcp"):
+    if output.suffix.lower() in (".dcp", ".lcp", ".dng"):
         raise ValueError(f"index output would replace a profile: {output}")
     cameras, lenses = [], []
     for path in sorted(profiles.rglob("*")):
         suffix = path.suffix.lower()
-        if suffix not in (".dcp", ".lcp") or not path.is_file():
+        template = suffix == ".dng" and any(
+            part.lower() == TEMPLATE_DIRECTORY for part in (profiles.name, *path.relative_to(profiles).parts[:-1])
+        )
+        if (suffix not in (".dcp", ".lcp") and not template) or not path.is_file():
             continue
         try:
-            entry = camera_profile(path) if suffix == ".dcp" else lens_profile(path)
+            entry = lens_profile(path) if suffix == ".lcp" else camera_profile(path)
         except (ValueError, struct.error, ET.ParseError) as error:
             raise ValueError(f"cannot index {path}: {error}") from error
         entry["path"] = path.as_posix() if absolute_paths else Path(
             os.path.relpath(path, output.parent)
         ).as_posix()
-        (cameras if suffix == ".dcp" else lenses).append(entry)
+        (lenses if suffix == ".lcp" else cameras).append(entry)
     if not cameras and not lenses:
-        raise ValueError(f"no DCP or LCP files found in {profiles}")
+        raise ValueError(f"no DCP, LCP, or DNG template files found in {profiles}")
 
     lock = output.with_name(output.name + ".lock")
     try:

@@ -151,7 +151,7 @@ void usage(std::ostream &out) {
     "      --embed-original      embed the complete source file for exact recovery\n"
     "      --profiles FILE       SQLite profile index (default: DNGRAW_PROFILES)\n"
     "                            use none to disable profile selection\n"
-    "  -cp, --camera_profile PROFILE  DCP path, exact index name, or none\n"
+    "  -cp, --camera_profile PROFILE  DCP or DNG template path, exact index name, or none\n"
     "  -lp, --lens-profile PROFILE    LCP override, exact index name, or none to disable lens correction\n"
     "                                 writes a Camera Raw reference to an installed profile\n"
     "  -r, --recursive           recursively scan directory inputs\n"
@@ -787,12 +787,15 @@ SelectedProfile select_profile(const std::optional<ProfileIndex> &index, bool le
                                const char *sql, std::initializer_list<std::string> keys) {
   if(override_value == "none") return {};
   const auto option = lens ? "--lens-profile" : "--camera_profile";
-  const auto suffix = lens ? ".lcp" : ".dcp";
+  const auto valid_file = [lens](const fs::path &path) {
+    const auto suffix = lower(path.extension().u8string());
+    return lens ? suffix == ".lcp" : suffix == ".dcp" || suffix == ".dng";
+  };
   if(!override_value.empty()) {
     const auto path = fs::u8path(override_value);
     if(fs::is_regular_file(path)) {
-      if(lower(path.extension().u8string()) != suffix)
-        throw ProfileError(std::string(option) + " requires a " + suffix + " file");
+      if(!valid_file(path))
+        throw ProfileError(std::string(option) + (lens ? " requires an LCP file" : " requires a DCP or DNG template"));
       return {path, {}};
     }
   }
@@ -828,8 +831,7 @@ SelectedProfile select_profile(const std::optional<ProfileIndex> &index, bool le
   if(candidates.empty() && override_value.empty()) return {};
   const auto subject = override_value.empty() ? description : override_value;
   if(candidates.size() == 1) {
-    if(!fs::is_regular_file(candidates.front().path) ||
-       lower(candidates.front().path.extension().u8string()) != suffix)
+    if(!fs::is_regular_file(candidates.front().path) || !valid_file(candidates.front().path))
       throw ProfileError("missing or invalid profile file: " + candidates.front().path.u8string());
     return candidates.front();
   }
@@ -856,20 +858,29 @@ std::string read_profile_file(const fs::path &path) {
 
 void set_camera_profile(Exiv2::ExifData &exif, Exiv2::XmpData &xmp, const SelectedProfile &profile,
                         uint32_t target_version) {
-  auto content = read_profile_file(profile.path);
-  if(content.compare(0, 4, "IIRC") == 0) content.replace(2, 2, "*\0", 2);
-  else if(content.compare(0, 4, "MMCR") == 0) content.replace(2, 2, "\0*", 2);
-  else throw ProfileError("invalid DCP header: " + profile.path.u8string());
+  Exiv2::Image::UniquePtr template_image;
   Exiv2::ExifData dcp;
-  Exiv2::IptcData iptc;
-  Exiv2::XmpData unused;
-  Exiv2::TiffParser::decode(dcp, iptc, unused,
-                          reinterpret_cast<const Exiv2::byte *>(content.data()), content.size());
-  const auto matrix = find_tag(dcp, "Image", 50721);
-  if(matrix == dcp.end() || matrix->count() != 9)
-    throw ProfileError("DCP requires a three-channel color matrix: " + profile.path.u8string());
-  if(tag_number(dcp, "Image", 50941) == 2)
-    throw ProfileError("DCP embedding policy does not allow embedding: " + profile.path.u8string());
+  if(lower(profile.path.extension().u8string()) == ".dng") {
+    template_image = read_metadata(profile.path);
+    if(tag_number(template_image->exifData(), "Image", 50706) != 1)
+      throw ProfileError("invalid DNG camera template: " + profile.path.u8string());
+  } else {
+    auto content = read_profile_file(profile.path);
+    if(content.compare(0, 4, "IIRC") == 0) content.replace(2, 2, "*\0", 2);
+    else if(content.compare(0, 4, "MMCR") == 0) content.replace(2, 2, "\0*", 2);
+    else throw ProfileError("invalid DCP header: " + profile.path.u8string());
+    Exiv2::IptcData iptc;
+    Exiv2::XmpData unused;
+    Exiv2::TiffParser::decode(dcp, iptc, unused,
+                            reinterpret_cast<const Exiv2::byte *>(content.data()), content.size());
+  }
+  const auto &calibration = template_image ? template_image->exifData() : dcp;
+  const auto matrix = find_tag(calibration, "Image", 50721);
+  if(matrix == calibration.end() || matrix->count() != 9 ||
+     (template_image && matrix->typeId() != Exiv2::signedRational))
+    throw ProfileError("camera profile requires a three-channel color matrix: " + profile.path.u8string());
+  if(tag_number(calibration, "Image", 50941) == 2)
+    throw ProfileError("camera profile embedding policy does not allow embedding: " + profile.path.u8string());
 
   uint32_t required = dngVersion_1_4_0_0;
   // Keep the output camera identity and replace only the primary profile fields.
@@ -878,14 +889,14 @@ void set_camera_profile(Exiv2::ExifData &exif, Exiv2::XmpData &xmp, const Select
                             52529, 52531, 52532, 52533, 52534, 52535, 52537, 52538, 52549, 52551, 52552}) {
     const auto existing = exif.findKey(Exiv2::ExifKey(tag, "Image"));
     if(existing != exif.end()) exif.erase(existing);
-    const auto source = find_tag(dcp, "Image", tag);
-    if(source != dcp.end()) {
+    const auto source = find_tag(calibration, "Image", tag);
+    if(source != calibration.end()) {
       exif.add(*source);
       if(tag >= 52529) required = std::max(required, tag >= 52549 ? 0x01070000u : 0x01060000u);
     }
   }
   if(required > target_version)
-    throw ProfileError("DCP requires a newer --dng-version: " + profile.path.u8string());
+    throw ProfileError("camera profile requires a newer --dng-version: " + profile.path.u8string());
   const auto current = (tag_number(exif, "Image", 50706, 0) << 24) |
                        (tag_number(exif, "Image", 50706, 1) << 16) |
                        (tag_number(exif, "Image", 50706, 2) << 8);
