@@ -31,13 +31,13 @@ LibRaw offers LGPL 2.1 or CDDL 1.0 and lists additional component notices.
 
 The included JPEG XL tree carries its own license files.
 
-- [JPEG XL](external/libjxl/LICENSE)
-- [Highway](external/libjxl/third_party/highway/LICENSE)
-  and [Highway BSD terms](external/libjxl/third_party/highway/LICENSE-BSD3)
-- [skcms](external/libjxl/third_party/skcms/LICENSE)
-- [Brotli](external/libjxl/third_party/brotli/LICENSE)
+- [JPEG XL](https://github.com/BR1py/raw2dng/blob/main/external/libjxl/LICENSE)
+- [Highway](https://github.com/BR1py/raw2dng/blob/main/external/libjxl/third_party/highway/LICENSE)
+  and [Highway BSD terms](https://github.com/BR1py/raw2dng/blob/main/external/libjxl/third_party/highway/LICENSE-BSD3)
+- [skcms](https://github.com/BR1py/raw2dng/blob/main/external/libjxl/third_party/skcms/LICENSE)
+- [Brotli](https://github.com/BR1py/raw2dng/blob/main/external/libjxl/third_party/brotli/LICENSE)
 
 For binary releases, check the actual libraries and tools you distribute,
 including system replacements for bundled sources. Include the relevant
 license texts, notices and any required source materials. The Windows ZIP includes third-party notices and the pinned
-[UCRT64 package list](scripts/ucrt64.sha256).
+[UCRT64 package list](https://github.com/BR1py/raw2dng/blob/8619928f51a9142473efbe3af20247401ab2e7f1/scripts/ucrt64.sha256).

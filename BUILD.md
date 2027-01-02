@@ -167,7 +167,7 @@ To test a different Linux binary, pass its path as the first argument to
 
 ```sh
 bash tests/analyze.sh ./build-linux/raw2dng
-bash tests/windows.sh build-windows/raw2dng-0.2.0-windows-x86_64.zip
+bash tests/windows.sh build-windows/raw2dng-0.3.0-windows-x86_64.zip
 ```
 
 Both scripts take a fixture directory as an optional second argument.
@@ -194,7 +194,7 @@ verifies their SHA-256 checksums before testing. ExifTool provides
 independent metadata checks in the Ubuntu job.
 The Windows job tests the executable with MSYS2 libraries. For the portable
 ZIP smoke test, use the Wine command above.
-[Workflow configuration](.github/workflows/ci.yml)
+[Workflow configuration](https://github.com/BR1py/raw2dng/blob/main/.github/workflows/ci.yml)
 
 ## Metadata library and verification
 

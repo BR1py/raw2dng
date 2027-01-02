@@ -32,7 +32,7 @@ with ZipFile(output.with_suffix('.part'), 'w', ZIP_DEFLATED) as package:
             pending.append(libraries[key])
 
 
-    for name in ('README.md', 'COPYING', 'BUILD.md', 'LICENSING.md',
+    for name in ('README.md', 'COPYING', 'BUILD.md', 'LICENSING.md', 'lens-correction-samples.md',
                  'scripts/ucrt64.sha256', 'helpers/build_profile_index.py',
                  'helpers/build_profile_index.sh', 'helpers/extract-adobe-profiles.py',
                  'helpers/extract-adobe-profiles.sh'):
