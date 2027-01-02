@@ -1045,7 +1045,7 @@ std::string write_metadata(const fs::path &input, const fs::path &output, const 
   if(profile_name != exif.end() && profile_name->size()) {
     std::string bytes(profile_name->size(), '\0');
     profile_name->copy(reinterpret_cast<Exiv2::byte *>(bytes.data()), Exiv2::invalidByteOrder);
-    camera_name = bytes.c_str();
+    camera_name = bytes.substr(0, bytes.find('\0'));
   }
   if(camera_name.empty() && !camera.path.empty()) camera_name = camera.path.filename().u8string();
   std::ostringstream report;
