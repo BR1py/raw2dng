@@ -12,7 +12,7 @@ command -v apt-get >/dev/null || { echo 'Requires Debian/Ubuntu with apt-get' >&
 packages=(build-essential cmake ninja-build pkg-config ca-certificates python3
           git dpkg-dev util-linux libjpeg-dev zlib1g-dev liblcms2-dev
           libbrotli-dev libhwy-dev libjxl-dev)
-packages+=(libraw-dev libexpat1-dev curl)
+packages+=(libraw-dev libexpat1-dev libsqlite3-dev curl)
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install --yes --no-install-recommends "${packages[@]}"

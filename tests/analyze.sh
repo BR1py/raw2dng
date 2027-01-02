@@ -24,7 +24,7 @@ grep -Fq 'Exposure time (s): 1/160' <<<"$report"
 grep -Fq 'ISO: 100' <<<"$report"
 grep -Eq '.+ raw2dng .+ JXL distance=1.45 quality=85' <<<"$report"
 
-"$bin" -o "$tmp" --preview-size 0 "$fixtures/TEST5.ORF"
+DNGRAW_PROFILES="$tmp/unavailable.sqlite" "$bin" --profiles none -o "$tmp" --preview-size 0 "$fixtures/TEST5.ORF"
 report=$("$bin" --analyze "$tmp/TEST5.dng")
 grep -Fq 'Image: CFA mosaic 2x2' <<<"$report"
 grep -Fq 'JPEG XL lossless' <<<"$report"
@@ -54,6 +54,26 @@ check_raw_conversion raw-pixls-us/09.canon.sraw1.cr2 'Linear Raw' 'EOS 5D Mark I
 
 # ExifTool provides an independent check when it is installed.
 if command -v exiftool >/dev/null; then
+  mkdir "$tmp/embedded-lens"
+  report=$("$bin" --profiles none --dng-version 1.4 --compression uncompressed \
+    --preview-size 0 -o "$tmp/embedded-lens" "$fixtures/raw-pixls-us/_DSF3051.RAF")
+  grep -Fq 'Camera: default calibration' <<<"$report"
+  grep -Fq 'Lens: embedded camera corrections (warp, vignetting)' <<<"$report"
+  [[ $(exiftool -q -q -s3 -IFD0:OpcodeList3 "$tmp/embedded-lens/_DSF3051.dng") == 'FixVignetteRadial, WarpRectilinear' ]]
+  [[ $(exiftool -q -q -s3 -DNGBackwardVersion "$tmp/embedded-lens/_DSF3051.dng") == 1.3.0.0 ]]
+
+  "$bin" --profiles none --preview-size 0 --effort 1 -o "$tmp" "$fixtures/TEST2_lossy_dng_converter.dng"
+  [[ $(exiftool -q -q -n -s3 -IFD0:BaselineExposure "$tmp/TEST2_lossy_dng_converter.dng") == 0.35 ]]
+
+  if command -v python3 >/dev/null; then
+    mkdir -p "$tmp/profile-lookup/DNGTemplates" "$tmp/profile-output"
+    cp "$fixtures/TEST6.dng" "$tmp/profile-lookup/DNGTemplates/sony-style.dng"
+    python3 "$root/helpers/build_profile_index.py" "$tmp/profile-lookup"
+    "$bin" --profiles "$tmp/profile-lookup/profiles.sqlite" -cp sony-style --preview-size 0 \
+      --crop-margin-px 12,12 --effort 1 -o "$tmp/profile-output" "$fixtures/TEST1.ARW"
+    [[ $(exiftool -q -q -s3 -IFD0:ProfileName "$tmp/profile-output/TEST1.dng") == Embedded ]]
+  fi
+
   exiftool -q -q -s3 -HistoryParameters "$tmp/TEST6.dng" |
     grep -F 'JXL distance=1.45 quality=85'
   [[ $(exiftool -q -q -s3 -SonyModelID "$tmp/TEST1.dng") == ILCE-7RM5 ]]

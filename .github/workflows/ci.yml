@@ -31,6 +31,7 @@ jobs:
             --suppress='*:build-raw2dng/_deps/*' --suppress='*:external/*'
       - name: Test
         run: |
+          python3 tests/profile-index.py
           bash tests/fetch-fixtures.sh
           bash tests/build-info.sh
           bash tests/analyze.sh
@@ -48,7 +49,7 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends \
             build-essential cmake ninja-build pkg-config binutils git git-lfs curl ca-certificates \
-            util-linux libjpeg-dev zlib1g-dev libexpat1-dev libbrotli-dev liblcms2-dev
+            util-linux libjpeg-dev zlib1g-dev libexpat1-dev libbrotli-dev liblcms2-dev libsqlite3-dev
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -63,6 +64,11 @@ jobs:
           bash tests/linux-portable.sh "$extracted/raw2dng"
           bash tests/build-info.sh "$extracted/raw2dng"
           bash tests/analyze.sh "$extracted/raw2dng"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: raw2dng-portable-linux
+          path: build-linux/raw2dng-*-linux-x86_64.tar.gz
+          if-no-files-found: error
 
   fedora:
     name: Fedora 43
@@ -76,7 +82,7 @@ jobs:
         run: |
           dnf -y --setopt=install_weak_deps=False install gcc gcc-c++ make cmake pkgconf-pkg-config diffutils git git-lfs curl ca-certificates \
             util-linux libjpeg-turbo-devel zlib-devel lcms2-devel brotli-devel \
-            expat-devel highway-devel libjxl-devel
+            expat-devel highway-devel libjxl-devel sqlite-devel
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -114,6 +120,7 @@ jobs:
             mingw-w64-ucrt-x86_64-zlib
             mingw-w64-ucrt-x86_64-expat
             mingw-w64-ucrt-x86_64-lcms2
+            mingw-w64-ucrt-x86_64-sqlite
             curl
             diffutils
       - name: Build and test
@@ -142,7 +149,7 @@ jobs:
       - name: Check spelling
         run: codespell
       - name: Lint Bash
-        run: shellcheck -x -S warning ./*.sh .github/scripts/*.sh tests/{analyze,build-info,fetch-fixtures,linux-portable,windows}.sh
+        run: shellcheck -x -S warning ./*.sh .github/scripts/*.sh helpers/*.sh tests/{analyze,build-info,fetch-fixtures,linux-portable,windows}.sh
       - name: Lint workflows
         run: |
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12

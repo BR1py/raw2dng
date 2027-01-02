@@ -5,7 +5,7 @@ or inspect their compression and capture metadata from the command line on Linux
 
 > This product includes DNG technology under license by Adobe.
 
-raw2dng 0.2.0 uses libdngio 1.1.1 and patched LibRaw for DNG conversion.
+raw2dng 0.3.0 uses libdngio 1.2.0 and patched LibRaw for DNG conversion.
 Run `raw2dng --version` to see which library version your build uses.
 [Select source dependencies](BUILD.md#select-source-dependencies)
 
@@ -134,7 +134,7 @@ input tree and check for duplicate base names before enabling overwrite.
 | `--distance N` | Set the lossy JPEG XL distance from 0.01 to 25, overriding the quality mapping. Smaller values preserve more detail. |
 | `--effort N` | Set JPEG XL encoding effort from 1 to 9 (default 7). Higher values spend more time on encoding. |
 
-Builds with libdngio 1.1.1 use fixed 512×512 tiles for tiled JPEG XL output,
+libdngio uses fixed 512×512 tiles for tiled JPEG XL output,
 including lossless and lossy exports. With OpenMP enabled, tiled JPEG XL
 decoding and encoding can each use up to eight CPU threads.
 
@@ -174,6 +174,21 @@ of these forms.
 | Independent margins `L,T,R,B` in percent | `--crop-margins-pct` | `--physical-crop-margins-pct` |
 | Rectangle `X1,Y1,X2,Y2` in pixels | `--crop-rect-px` | `--physical-crop-rect-px` |
 | Rectangle `X1,Y1,X2,Y2` in percent | `--crop-rect-pct` | `--physical-crop-rect-pct` |
+| Crop recorded by the camera | — | `--physical-crop-meta` |
+
+`--physical-crop-meta` crops the output DNG using the framing recorded in the
+input RAW file's metadata. This can be an aspect ratio, such as 16:9 on a 3:2
+sensor, or a digital crop, such as on a Leica Q-series camera that stores the
+full sensor image.
+
+By default, raw2dng applies supported built-in lens corrections before
+cropping and removes the correction instructions from the output DNG. A
+physical crop permanently discards pixels outside the stored crop. You can
+combine this option with a metadata-only crop or `--crop-extension`.
+
+```sh
+raw2dng --physical-crop-meta -o converted photo.DNG
+```
 
 Write percentages without a `%` sign. Margins must be non-negative.
 Rectangle coordinates may be negative to count
@@ -184,14 +199,167 @@ clamped.
 Physical Bayer and X-Trans crops are expanded outward to the 2x2 or 6x6 CFA
 grid while the requested area remains the visible metadata crop. With a
 physical crop, add `--crop-extension N` to restore 0 to 99 percent of each
-excluded active-sensor margin before alignment (default 0). A DNG
-that contains opcode lists cannot be physically cropped safely because those
-operations use coordinates in the original raw image. Use metadata crop for
-such an input. Embedded previews always show the full image after physical
-cropping and deliberately ignore the additional metadata crop.
+excluded active-sensor margin before alignment (default 0).
+
+Physical crops apply supported built-in lens corrections before cutting pixels.
+This produces LinearRaw output when the corrections require demosaicing, as
+with the Leica Q3's distortion correction. Add `--skip-lens-corrections` (or
+`-lp none`) to crop without applying the lens corrections and keep the original
+mosaic when possible. Sensor corrections such as bad-pixel repair still apply.
+The output clears lens correction instructions in either mode.
+
+Camera Raw lens profile references require an external renderer. If a
+physical crop encounters an active reference, use `--skip-lens-corrections`
+to discard it and proceed. Metadata-based physical crops also clear Leica
+perspective coordinates for the original frame. Use `--embed-original` to
+make the original frame recoverable. Embedded previews show the full image
+after physical cropping and omit the additional metadata-only crop.
 
 Run `./build-raw2dng/raw2dng --help` for all options. Output files are written atomically and
 existing files are not replaced unless `--overwrite` is supplied.
+
+## Using Adobe camera and lens profiles
+
+The raw2dng author assumes no responsibility for licensing or copyright
+consequences arising from your use of Adobe profiles. You are responsible
+for checking the terms that apply to your files and confirming that you may
+copy, use, embed, or redistribute them, including in DNGs you share.
+[Adobe terms and product-specific terms](https://www.adobe.com/legal/terms.html)
+
+### Prepare the profile files
+
+raw2dng can read camera profiles (`.dcp`), camera templates (`.dng`), and lens
+profiles (`.lcp`) from a local folder. The profile helpers require Python 3.
+
+- If you already have the files from an Adobe installation, you can index those
+  files directly. If your license permits copying them, use a separate working
+  folder and copy the `CameraProfiles` and `LensProfiles` folders into it. Keep
+  their subfolders. A separate copy keeps Adobe updates from changing the files
+  your index references.
+- If you have a local Adobe DNG Converter Windows installer, put
+  `innoextract` on your `PATH` and run the extractor. It creates a new
+  `./profiles` directory and builds `./profiles/profiles.sqlite`.
+
+  ```sh
+  ./helpers/extract-adobe-profiles.sh /path/to/installer.exe ./profiles
+  ```
+
+### Build the SQLite index
+
+For profiles you copied yourself, run the index builder. Skip this step if
+the extractor already created the index.
+
+```sh
+./helpers/build_profile_index.sh ./profiles
+```
+
+To use a DNG from Adobe DNG Converter as a camera template, place it in
+`./profiles/DNGTemplates/` alongside the `CameraProfiles/` and `LensProfiles/`
+folders, then rebuild the index. The indexer matches templates using the
+camera make and model, or the DNG's unique camera model when those fields
+are unavailable. Templates qualify for automatic selection when their
+embedded primary profile is named `Adobe Standard`.
+
+The builder reads profile metadata once and stores lookup keys and file paths
+in `./profiles/profiles.sqlite`. During conversion, raw2dng queries SQLite for
+matching camera and lens records and opens only the selected profile files.
+The index avoids scanning folders and parsing every profile on each run.
+
+Paths are relative to the database by default, so you can move the database
+and its profile folders together. Use `--absolute-paths` to reference files at
+fixed locations. Add another source folder with `--append`. Rebuild the index
+after removing or replacing profile files.
+Rebuild or append the profile folders if your existing index contains only
+Adobe Standard. This adds file references for other styles so you can select
+them explicitly.
+
+```sh
+./helpers/build_profile_index.sh ./more-profiles --append -o ./profiles/profiles.sqlite
+```
+
+### Select the index for conversion
+
+Pass the database with `--profiles` or set the `DNGRAW_PROFILES` environment
+variable. When both are set, `--profiles` takes precedence. Use
+`--profiles none` to skip external profiles, including any explicit camera
+or lens profile arguments. Camera-recorded lens corrections can still be used.
+
+```sh
+raw2dng --profiles ./profiles/profiles.sqlite photo.ARW
+DNGRAW_PROFILES=./profiles/profiles.sqlite raw2dng photo.ARW
+raw2dng --profiles none photo.ARW
+```
+
+For every camera make, raw2dng automatically uses the Adobe Standard DCP or
+DNG template indexed for that model. The SQLite index marks these entries
+with `is_adobe_standard`. If no Adobe Standard matches, conversion proceeds
+without an external camera calibration. When applying a camera profile,
+raw2dng embeds its calibration and clears inherited camera look references.
+Lens correction uses the input file's correction data or an LCP.
+Adobe Camera Raw needs the referenced LCP installed to apply the correction.
+
+### Resolve profile conflicts
+
+When automatic matching finds no profile, raw2dng continues without selecting
+a profile of that type. If it finds multiple matches, it stops and lists the
+candidates. For automatic camera selection, this happens when the same
+camera has multiple indexed Adobe Standard entries.
+
+Use `-cp` or `--camera_profile` to select a DCP or DNG template. Pass the
+filename without its extension to look it up for the input camera. If there
+is no filename match, raw2dng checks for an exact profile name for that
+camera. When several files match, it lists their paths. Use a file path to
+choose among them, to use a profile from another camera, or to use a file
+outside the index.
+
+Use `-lp` or `--lens-profile` to select an LCP by file path or exact index
+name. The other profile type still uses automatic selection when an index is
+configured. A selected camera profile must permit embedding and requires
+DNG 1.4 or newer.
+
+```sh
+raw2dng --profiles ./profiles/profiles.sqlite -cp "Sony ILCE-7RM5 Camera PT" photo.ARW
+
+raw2dng --profiles ./profiles/profiles.sqlite \
+  --camera_profile "/path/to/Camera Standard.dcp" \
+  --lens-profile "/path/to/Lens Profile.lcp" photo.ARW
+```
+
+Use `-cp none` to disable camera profile selection or `-lp none` to skip
+both camera-recorded lens corrections and LCP selection for camera RAW inputs.
+
+### Use lens corrections recorded by the camera
+
+raw2dng uses lens corrections recorded in supported RAW files by default.
+With DNG 1.4 or newer and an uncropped raw mosaic, it writes those corrections
+as DNG opcodes. The supported formats are:
+
+- **Sony ARW**, **Fujifilm RAF** and **Olympus or OM System ORF** with supported correction tags.
+- **Panasonic RW2** with distortion or lateral chromatic aberration data.
+- **Nikon NEF** with supported lens correction records and Auto Distortion Control enabled.
+- **Canon EOS R5 Mark II and EOS R6 Mark III CR3** with timed lens correction data.
+
+If the file yields no supported correction, raw2dng can look for an LCP in
+the index. An input DNG with Stage 3 corrections also takes precedence over
+automatic LCP matching.
+
+When converting a camera RAW file, use `-lp` with an LCP path or exact index
+name to override the camera-recorded correction.
+
+The conversion preserves the raw mosaic and fits the manufacturer's
+correction curves to the radial polynomials supported by DNG. These opcodes
+apply by default in readers that support them. This includes supported Canon
+timed lens data and Nikon optional corrections when Auto Distortion Control
+is enabled. Adobe can store their distortion and vignetting as Camera
+Settings profiles that the reader applies when profile corrections are
+enabled. See [sample comparisons](lens-correction-samples.md).
+
+```sh
+raw2dng --profiles ./profiles/profiles.sqlite photo.ARW
+```
+
+After each conversion, raw2dng reports the camera calibration and whether
+it embedded lens opcodes or wrote a Camera Raw LCP reference.
 
 ## RAW data and metadata
 
@@ -207,6 +375,23 @@ Patched LibRaw and libdngio read supported existing DNGs. If a DNG needs
 corrections or a layout that libdngio cannot decode, the converter reports
 an error. A lossless rewrite of a lossy input preserves the samples available
 after decoding. Use `--analyze` to check the output compression.
+
+**The default is 16 bits per sample when `--bits-per-sample` is omitted.**
+DNG 1.4 lossy JPEG LinearRaw always uses 8 bits.
+
+Use `--bits-per-sample auto` to keep the recorded capture depth when the
+mosaic samples and levels fit exactly at 10, 12, 14, or 16 bits. Auto uses
+16 bits for LinearRaw or when a lower depth cannot preserve the values.
+You can also select `10`, `12`, `14`, or `16` explicitly. A lower explicit
+depth can round sample values even with lossless compression. The terminal
+reports the depth written and whether the samples were rounded. DNG 1.4
+lossy JPEG LinearRaw accepts `auto`. The option requires a libdngio build
+with sample depth selection.
+
+For supported camera DNGs with a Bayer mosaic and Stage 3 corrections, such
+as the 14-bit Leica Q3 DNG, raw2dng applies the corrections after demosaicing
+and writes corrected LinearRaw RGB. Use a lossless compression mode or
+`lossy-linear` for these files.
 
 raw2dng uses statically linked Exiv2 to copy capture EXIF, GPS, XMP and
 MakerNotes it can decode and write. For Sony

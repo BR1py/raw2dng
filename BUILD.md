@@ -54,7 +54,7 @@ Use a Debian 12 container or virtual machine if your build host has a newer glib
 sudo apt-get update
 sudo apt-get install build-essential cmake ninja-build pkg-config binutils \
   git curl ca-certificates util-linux libjpeg-dev zlib1g-dev \
-  libexpat1-dev libbrotli-dev liblcms2-dev
+  libexpat1-dev libbrotli-dev liblcms2-dev libsqlite3-dev
 ./build-linux.sh --jobs 4
 ```
 
@@ -89,8 +89,8 @@ shared libraries loaded at runtime.
 
 The build helpers use `LIBDNGIO_SOURCE_DIR` when set, then a sibling
 `../libdngio` checkout if available. The download fallback is libdngio
-[v1.1.1](https://github.com/BR1py/libdngio/tree/v1.1.1), which uses 512×512
-JPEG XL tiles. Verify the linked version with `raw2dng --version`.
+[v1.2.0](https://github.com/BR1py/libdngio/tree/v1.2.0). Verify the linked
+version with `raw2dng --version`.
 
 The default LibRaw source is [revision c000f42](https://github.com/LibRaw/LibRaw/tree/c000f42d1fb1bd13d67481f2d79839593e94a4b2).
 CMake applies the libdngio patch to a build-local copy of unpatched LibRaw.
@@ -108,7 +108,7 @@ directories when switching toolchains or dependency versions.
 ## Build directly with CMake
 
 This build requires C and C++17 compilers, CMake 3.18 or newer, Git, pkg-config,
-JPEG, zlib, Expat, and libjxl and libjxl_threads 0.11 or newer. Building
+JPEG, zlib, Expat, SQLite, and libjxl and libjxl_threads 0.11 or newer. Building
 the bundled libjxl also requires Brotli.
 
 ```sh
@@ -167,7 +167,7 @@ To test a different Linux binary, pass its path as the first argument to
 
 ```sh
 bash tests/analyze.sh ./build-linux/raw2dng
-bash tests/windows.sh build-windows/raw2dng-0.2.0-windows-x86_64.zip
+bash tests/windows.sh build-windows/raw2dng-0.3.0-windows-x86_64.zip
 ```
 
 Both scripts take a fixture directory as an optional second argument.
@@ -194,7 +194,7 @@ verifies their SHA-256 checksums before testing. ExifTool provides
 independent metadata checks in the Ubuntu job.
 The Windows job tests the executable with MSYS2 libraries. For the portable
 ZIP smoke test, use the Wine command above.
-[Workflow configuration](.github/workflows/ci.yml)
+[Workflow configuration](https://github.com/BR1py/raw2dng/blob/main/.github/workflows/ci.yml)
 
 ## Metadata library and verification
 

@@ -32,7 +32,10 @@ with ZipFile(output.with_suffix('.part'), 'w', ZIP_DEFLATED) as package:
             pending.append(libraries[key])
 
 
-    for name in ('README.md', 'COPYING', 'BUILD.md', 'LICENSING.md', 'scripts/ucrt64.sha256'):
+    for name in ('README.md', 'COPYING', 'BUILD.md', 'LICENSING.md', 'lens-correction-samples.md',
+                 'scripts/ucrt64.sha256', 'helpers/build_profile_index.py',
+                 'helpers/build_profile_index.sh', 'helpers/extract-adobe-profiles.py',
+                 'helpers/extract-adobe-profiles.sh'):
         package.write(root / name, name)
     package.write(libdngio / 'LICENSE', 'licenses/libdngio.txt')
     for name in ('COPYRIGHT', 'LICENSE.LGPL', 'LICENSE.CDDL'):
@@ -42,7 +45,7 @@ with ZipFile(output.with_suffix('.part'), 'w', ZIP_DEFLATED) as package:
     notices = ucrt / 'share/licenses'
     for component in ('brotli', 'expat', 'highway', 'jbigkit', 'lcms2', 'lerc', 'libdeflate',
                       'libgcc', 'libjpeg-turbo', 'libjxl', 'libstdc++', 'libtiff',
-                      'libwebp', 'libwinpthread', 'xz', 'zlib', 'zstd'):
+                      'libwebp', 'libwinpthread', 'sqlite', 'xz', 'zlib', 'zstd'):
         for path in (notices / component).rglob('*'):
             if path.is_file():
                 package.write(path, 'licenses/' + str(path.relative_to(notices)))

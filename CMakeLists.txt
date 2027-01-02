@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.18)
 
-project(raw2dng VERSION 0.2.0 LANGUAGES C CXX)
+project(raw2dng VERSION 0.3.0 LANGUAGES C CXX)
 
 option(RAW2DNG_PORTABLE_LINUX "Link third-party Linux libraries statically" OFF)
 if(RAW2DNG_PORTABLE_LINUX)
@@ -16,6 +16,7 @@ find_package(PkgConfig REQUIRED)
 find_package(JPEG REQUIRED)
 find_package(Threads REQUIRED)
 find_package(ZLIB REQUIRED)
+find_package(SQLite3 REQUIRED)
 include(FetchContent)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 set(EXIV2_BUILD_EXIV2_COMMAND OFF CACHE BOOL "" FORCE)
@@ -29,13 +30,13 @@ FetchContent_MakeAvailable(exiv2)
 
 pkg_check_modules(JXL REQUIRED IMPORTED_TARGET libjxl>=0.11 libjxl_threads>=0.11)
 
-set(LIBDNGIO_SOURCE_DIR "" CACHE PATH "Source directory for libdngio 1.1.1")
+set(LIBDNGIO_SOURCE_DIR "" CACHE PATH "Source directory for libdngio 1.2.0")
 if(NOT LIBDNGIO_SOURCE_DIR AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../libdngio/CMakeLists.txt")
   get_filename_component(LIBDNGIO_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../libdngio" ABSOLUTE)
 endif()
 if(NOT LIBDNGIO_SOURCE_DIR)
   FetchContent_Declare(dngio_source
-    URL https://github.com/BR1py/libdngio/archive/6b1d19505cb7ba89eaa5f5021027844af62af4ce.tar.gz)
+    URL https://github.com/BR1py/libdngio/archive/5e069f2d29aa5fa8642f27e01e53f40f66fb8f05.tar.gz)
   FetchContent_Populate(dngio_source)
   set(LIBDNGIO_SOURCE_DIR "${dngio_source_SOURCE_DIR}")
 endif()
@@ -81,7 +82,7 @@ add_custom_target(raw2dng_build_info
   WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
   BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/build-info.h"
   VERBATIM)
-add_executable(raw2dng src/raw2dng.cpp)
+add_executable(raw2dng src/raw2dng.cpp src/embedded-lens.cpp)
 add_dependencies(raw2dng raw2dng_build_info)
 target_include_directories(raw2dng PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_compile_definitions(raw2dng PRIVATE
@@ -110,7 +111,7 @@ if(RAW2DNG_PORTABLE_LINUX)
 endif()
 target_link_libraries(raw2dng PRIVATE
   dngio dngio::libraw exiv2lib PkgConfig::JXL
-  JPEG::JPEG ZLIB::ZLIB Threads::Threads ${CMAKE_DL_LIBS})
+  JPEG::JPEG ZLIB::ZLIB SQLite::SQLite3 Threads::Threads ${CMAKE_DL_LIBS})
 
 if(MINGW)
   enable_language(RC)
@@ -121,3 +122,7 @@ if(MINGW)
 endif()
 
 install(TARGETS raw2dng RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES helpers/build_profile_index.py helpers/extract-adobe-profiles.py
+  DESTINATION ${CMAKE_INSTALL_DATADIR}/raw2dng/helpers)
+install(PROGRAMS helpers/build_profile_index.sh helpers/extract-adobe-profiles.sh
+  DESTINATION ${CMAKE_INSTALL_DATADIR}/raw2dng/helpers)

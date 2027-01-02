@@ -56,8 +56,8 @@ sysroot="$deps_dir/sysroot"
 export PKG_CONFIG_PATH="$prefix/lib/pkgconfig:$sysroot/usr/lib/$triplet/pkgconfig:$sysroot/usr/lib/pkgconfig:$sysroot/usr/share/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 cmake_prefix="$prefix;$sysroot/usr${CMAKE_PREFIX_PATH:+;$CMAKE_PREFIX_PATH}"
 # Core development libraries come from the host's own distro, not another release.
-modules=(libjpeg zlib lcms2 libbrotlienc expat)
-packages=(libjpeg-dev zlib1g-dev liblcms2-dev libbrotli-dev libexpat1-dev)
+modules=(libjpeg zlib lcms2 libbrotlienc expat sqlite3)
+packages=(libjpeg-dev zlib1g-dev liblcms2-dev libbrotli-dev libexpat1-dev libsqlite3-dev)
 missing=()
 for i in "${!modules[@]}"; do
   if { $force_local && ! $offline; } || ! pkg-config --exists "${modules[$i]}"; then missing+=("${packages[$i]}"); fi

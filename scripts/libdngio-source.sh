@@ -1,5 +1,5 @@
 # Sourced by the native and Windows builds.
-dngio_revision=6b1d19505cb7ba89eaa5f5021027844af62af4ce
+dngio_revision=5e069f2d29aa5fa8642f27e01e53f40f66fb8f05
 if [[ -n ${LIBDNGIO_SOURCE_DIR:-} ]]; then
   dngio_source=$LIBDNGIO_SOURCE_DIR
 elif [[ -f "$root/../libdngio/CMakeLists.txt" ]]; then
