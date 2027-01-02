@@ -85,7 +85,16 @@ On six camera bodies, automatic selection with one Adobe Standard DCP per camera
 | Fujifilm X-Pro2 | Adobe Standard |
 | Olympus E-M1 Mark II | Camera Natural |
 
-The Nikon, Panasonic, and Canon conversions also stopped and listed both choices when Adobe Standard and Camera Standard were indexed for the same camera. Adobe's DNGs embedded Adobe Standard as the primary profile and separately named a camera-matching profile in their develop settings. The comparison covered the primary embedded profile and did not evaluate rendering with those develop settings. The Fujifilm test used the same DCP for automatic and explicit selection, and no separate OM System body was tested.
+Automatic selection considers only Adobe Standard profiles for the camera.
+If several Adobe Standard entries match, raw2dng lists them and asks for an
+explicit choice. Use `-cp` to choose a profile by filename without its
+extension or by file path. [Profile selection and conflicts](README.md#resolve-profile-conflicts)
+
+Adobe's DNGs embedded Adobe Standard as the primary profile and separately
+named a camera-matching profile in their develop settings. The comparison
+covered the primary embedded profile. Rendering with Adobe's develop settings
+was outside its scope. The Fujifilm test used the same DCP for both selections.
+The comparison included an Olympus E-M1 Mark II.
 
 ## Leica Q3 camera DNG
 
